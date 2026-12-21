@@ -11,7 +11,7 @@
 2. provider をビルドしてインストールする。
 
    ```sh
-   make install   # go install と同じ。バイナリは $(go env GOBIN) か $(go env GOPATH)/bin に入る
+   mise run install   # go install と同じ。バイナリは $(go env GOBIN) か $(go env GOPATH)/bin に入る
    ```
 
 3. [.terraformrc](./.terraformrc) はひな形なので、リポジトリ内のファイルは書き換えない。リポジトリの外へコピーし、`dev_overrides` のパスを手順 2 の出力先に置き換えて、`TF_CLI_CONFIG_FILE` で指す。
