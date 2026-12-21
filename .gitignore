@@ -1,0 +1,22 @@
+# make build の成果物
+/terraform-provider-googleforms
+/dist/
+
+# Terraform（examples 配下を含む）
+.terraform/
+*.tfstate
+*.tfstate.*
+.terraform.lock.hcl
+crash.log
+
+# 資格情報・秘密情報（SA 鍵や OAuth クライアント、トークンなど）
+*.json
+credentials*
+client_secret*
+token*.json
+*.pem
+*.p12
+.env
+.env.*
+*.auto.tfvars
+terraform.tfvars
