@@ -30,9 +30,9 @@ resource "googleforms_form" "survey" {
 
 全項目を使った例は [examples/main.tf](examples/main.tf) にある。
 
-## はじめに（個人の Google アカウントで使う）
+## 認証
 
-自分の Google Cloud プロジェクトに OAuth クライアントを作り、そのクライアントで自分のアカウントを認可する。どれも最初の一度だけでよい。
+個人の Google アカウントで使う手順。自分の Google Cloud プロジェクトに OAuth クライアントを作り、そのクライアントで自分のアカウントを認可する。どれも最初の一度だけでよい。
 
 1. Google Cloud プロジェクトと OAuth クライアントを作る（同意画面は個人モード）
 2. プロジェクトで Google Forms API と Google Drive API を有効にする
@@ -111,6 +111,13 @@ CI（GitHub Actions）では、Environment の Secret `GOOGLEFORMS_CREDENTIALS` 
 ```sh
 googleforms-login --client-secret-file=/path/to/client_secret.json \
   | gh secret set GOOGLEFORMS_CREDENTIALS --env production
+```
+
+PR の plan 用の Environment（`plan`）には、同じコマンドをもう一度実行して別のトークンを作り、そちらを入れる。同じ OAuth クライアント・同じアカウントで作ったトークンなので同じフォームに届き、漏れたときは `plan` の分だけ取り消せる。
+
+```sh
+googleforms-login --client-secret-file=/path/to/client_secret.json \
+  | gh secret set GOOGLEFORMS_CREDENTIALS --env plan
 ```
 
 手元と CI では、同じ OAuth クライアントで作った資格情報を使う。`drive.file` で触れるのは、同じ OAuth クライアントで作ったファイルだけなので、別のクライアント（たとえば gcloud 既定のクライアント）で作った資格情報からは、もう片方で作ったフォームが見えない。
@@ -237,7 +244,7 @@ provider_installation {
 }
 ```
 
-plan の前に資格情報を置いておく（「[はじめに](#はじめに個人の-google-アカウントで使う)」の 3 と 4）。資格情報が無いと plan は provider の設定の段階で失敗する。
+plan の前に資格情報を置いておく（「[認証](#認証)」の 3 と 4）。資格情報が無いと plan は provider の設定の段階で失敗する。
 
 `dev_overrides` を使うときは `terraform init` は要らない。`terraform plan` から始める。
 
