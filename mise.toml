@@ -1,3 +1,29 @@
 [tools]
 "aqua:hashicorp/terraform" = "1.17.3"
 "aqua:golangci/golangci-lint" = "2.16.0"
+
+# mise run <名前> で実行する。golangci-lint は上の [tools] で固定した版を使う。
+# 版を埋め込むときは VERSION を渡す（例: VERSION=v0.1.0 mise run build）。
+[tasks.build]
+description = "./terraform-provider-googleforms を作る"
+run = 'go build -ldflags "-s -w -X main.version=${VERSION:-dev}" -o terraform-provider-googleforms .'
+
+[tasks.install]
+description = "go install でバイナリを入れる"
+run = 'go install -ldflags "-s -w -X main.version=${VERSION:-dev}" .'
+
+[tasks.test]
+description = "go test ./..."
+run = "go test ./..."
+
+[tasks.vet]
+description = "go vet ./..."
+run = "go vet ./..."
+
+[tasks.lint]
+description = "golangci-lint run"
+run = "golangci-lint run ./..."
+
+[tasks.fmt]
+description = "golangci-lint fmt"
+run = "golangci-lint fmt ./..."

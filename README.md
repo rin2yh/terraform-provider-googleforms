@@ -36,7 +36,7 @@ Go が要る（バージョンは [go.mod](go.mod) を見る）。Terraform と 
 
 ```sh
 mise install   # mise.toml の版の terraform と golangci-lint を入れる
-make install   # go install と同じ
+mise run install   # go install と同じ
 ```
 
 バイナリは `$(go env GOBIN)`、空なら `$(go env GOPATH)/bin`（多くは `~/go/bin`）に入る。
@@ -270,16 +270,12 @@ terraform state show googleforms_form.survey   # item_id を確かめて config 
 ## 開発
 
 ```sh
-make build   # ./terraform-provider-googleforms を作る
-make test    # go test ./...
-make lint    # golangci-lint run
-make fmt     # golangci-lint fmt
+mise install       # mise.toml の版の terraform と golangci-lint を入れる
+mise run build     # ./terraform-provider-googleforms を作る
+mise run test      # go test ./...
+mise run vet       # go vet ./...
+mise run lint      # golangci-lint run
+mise run fmt       # golangci-lint fmt
 ```
 
-`make lint` と `make fmt` は、`mise install` で入れた版（mise.toml で固定）の `golangci-lint` を使う。mise が無いか未導入なら PATH にあるものを使う。別のものを使うときは変数で上書きする。
-
-```sh
-mise install
-make lint
-make lint GOLANGCI_LINT=/path/to/golangci-lint   # 別のものを使うとき
-```
+タスクは [mise.toml](mise.toml) の `[tasks]` に書いてある。`mise tasks` で一覧を出せる。`lint` と `fmt` は mise.toml で固定した版の `golangci-lint` を使う。
