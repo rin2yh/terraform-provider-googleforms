@@ -110,6 +110,7 @@ func wrapDriveError(err error, scopes []string) error {
 	if !ok || (apiErr.Code != http.StatusForbidden && apiErr.Code != http.StatusNotFound) {
 		return err
 	}
-	return fmt.Errorf("%w; add %q to the provider's scopes: moving a form into a shared drive "+
-		"or an existing folder, and importing a form created by hand, need the drive scope", err, auth.ScopeDrive)
+	return fmt.Errorf("%w; add %q to the provider's scopes: the default drive.file scope reaches only "+
+		"files the provider created, so importing an existing form, placing a form in a folder created by hand, "+
+		"and shared drives need the drive scope", err, auth.ScopeDrive)
 }

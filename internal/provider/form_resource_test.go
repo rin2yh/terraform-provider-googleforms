@@ -978,3 +978,11 @@ func TestFormResourceReadDocumentTitleDrift(t *testing.T) {
 		t.Errorf("document_title = %q, want renamed", got)
 	}
 }
+
+func TestDriveScopeHint(t *testing.T) {
+	for _, want := range []string{"drive.file", "import", "手で作った既存フォルダ", "共有ドライブ", "https://www.googleapis.com/auth/drive "} {
+		if !strings.Contains(driveScopeHint, want) {
+			t.Errorf("driveScopeHint does not mention %q", want)
+		}
+	}
+}

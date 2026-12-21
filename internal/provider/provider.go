@@ -3,6 +3,7 @@ package provider
 
 import (
 	"context"
+	"os"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
@@ -18,6 +19,11 @@ import (
 )
 
 var _ provider.Provider = (*googleFormsProvider)(nil)
+
+// credentialsEnv names the environment variable read when the credentials
+// attribute is not set. It takes the same value as the attribute: a path to a
+// credentials JSON file, or the JSON content itself.
+const credentialsEnv = "GOOGLEFORMS_CREDENTIALS"
 
 type googleFormsProvider struct {
 	version string
@@ -49,7 +55,8 @@ func (p *googleFormsProvider) Schema(_ context.Context, _ provider.SchemaRequest
 		Attributes: map[string]schema.Attribute{
 			"credentials": schema.StringAttribute{
 				Description: "Path to a Google credentials JSON file, or the JSON content itself. " +
-					"When omitted, Application Default Credentials are used.",
+					"When omitted, the " + credentialsEnv + " environment variable is read with the same meaning, " +
+					"and when that is empty too, Application Default Credentials are used.",
 				Optional:  true,
 				Sensitive: true,
 				Validators: []validator.String{
@@ -65,10 +72,10 @@ func (p *googleFormsProvider) Schema(_ context.Context, _ provider.SchemaRequest
 				},
 			},
 			"scopes": schema.ListAttribute{
-				Description: "OAuth scopes to request. Defaults to " +
-					"[\"" + auth.ScopeFormsBody + "\", \"" + auth.ScopeDriveFile + "\"]. " +
-					"Add \"" + auth.ScopeDrive + "\" to move forms into shared drives or existing folders, " +
-					"or to import forms created by hand.",
+				Description: "OAuth scopes to request. Defaults to [\"" + auth.ScopeDriveFile + "\"], " +
+					"which reaches only the files the provider created. " +
+					"Add \"" + auth.ScopeDrive + "\" to import existing forms, to place forms in folders created by hand, " +
+					"or to use shared drives.",
 				Optional:    true,
 				ElementType: types.StringType,
 				Validators: []validator.List{
@@ -103,8 +110,12 @@ func (p *googleFormsProvider) Configure(ctx context.Context, req provider.Config
 		return
 	}
 
+	credentials := data.Credentials.ValueString()
+	if credentials == "" {
+		credentials = os.Getenv(credentialsEnv)
+	}
 	cfg := auth.Config{
-		Credentials:     data.Credentials.ValueString(),
+		Credentials:     credentials,
 		ImpersonateUser: data.ImpersonateUser.ValueString(),
 	}
 	if !data.Scopes.IsNull() {

@@ -31,14 +31,14 @@ const fakeAuthorizedUser = `{
 
 func TestResolveScopes(t *testing.T) {
 	got := resolveScopes(nil)
-	want := []string{ScopeFormsBody, ScopeDriveFile}
+	want := []string{ScopeDriveFile}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("resolveScopes(nil) mismatch (-want +got):\n%s", diff)
 	}
 
 	// The result must not share memory with DefaultScopes.
 	got[0] = "changed"
-	_ = append(got[:1], "appended")
+	_ = append(got[:0], "appended")
 	if diff := cmp.Diff(want, DefaultScopes); diff != "" {
 		t.Errorf("DefaultScopes was modified (-want +got):\n%s", diff)
 	}

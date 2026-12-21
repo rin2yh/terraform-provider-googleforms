@@ -93,6 +93,7 @@ func TestProviderConfigure(t *testing.T) {
 	tests := []struct {
 		name      string
 		raw       tftypes.Value
+		envCreds  string // GOOGLEFORMS_CREDENTIALS
 		clientErr error
 		wantCfg   *auth.Config
 		wantErr   bool
@@ -119,6 +120,18 @@ func TestProviderConfigure(t *testing.T) {
 			},
 		},
 		{
+			name:     "credentials from the environment",
+			raw:      config(nullString, nullString, nullList),
+			envCreds: "/env/key.json",
+			wantCfg:  &auth.Config{Credentials: "/env/key.json"},
+		},
+		{
+			name:     "credentials attribute over the environment",
+			raw:      config(tftypes.NewValue(tftypes.String, "/path/key.json"), nullString, nullList),
+			envCreds: "/env/key.json",
+			wantCfg:  &auth.Config{Credentials: "/path/key.json"},
+		},
+		{
 			name:    "unknown credentials",
 			raw:     config(tftypes.NewValue(tftypes.String, tftypes.UnknownValue), nullString, nullList),
 			wantErr: true,
@@ -138,6 +151,7 @@ func TestProviderConfigure(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(credentialsEnv, tt.envCreds)
 			var gotCfg *auth.Config
 			built := &clients{}
 			p := &googleFormsProvider{

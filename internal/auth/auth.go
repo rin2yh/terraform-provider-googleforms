@@ -34,9 +34,9 @@ const (
 
 // DefaultScopes are requested when the provider configuration sets no scopes.
 // They follow least privilege: drive.file only reaches files the provider
-// created. Do not modify it; callers that need to change the list must copy it
-// first.
-var DefaultScopes = []string{ScopeFormsBody, ScopeDriveFile}
+// created, and the Forms API accepts it for the forms the provider manages.
+// Do not modify it; callers that need to change the list must copy it first.
+var DefaultScopes = []string{ScopeDriveFile}
 
 // Credentials is the resolved authentication for the Google API clients.
 type Credentials struct {

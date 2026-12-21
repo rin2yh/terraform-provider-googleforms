@@ -222,8 +222,12 @@ func TestWrapDriveError(t *testing.T) {
 			if hasHint != tt.wantHint {
 				t.Errorf("hint added = %v, want %v (error: %v)", hasHint, tt.wantHint, got)
 			}
-			if tt.wantHint && !strings.Contains(got.Error(), auth.ScopeDrive+`"`) {
-				t.Errorf("hint %q does not name %s", got.Error(), auth.ScopeDrive)
+			if tt.wantHint {
+				for _, want := range []string{auth.ScopeDrive + `"`, "drive.file", "import", "folder created by hand", "shared drives"} {
+					if !strings.Contains(got.Error(), want) {
+						t.Errorf("hint %q does not mention %q", got.Error(), want)
+					}
+				}
 			}
 		})
 	}
