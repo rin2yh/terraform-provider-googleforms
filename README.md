@@ -69,8 +69,8 @@ Workspace の組織に属するアカウントでは、組織の管理者の設�
 
 ```sh
 go install github.com/rin2yh/terraform-provider-googleforms/cmd/googleforms-login@latest
-googleforms-login --client-secret-file=/path/to/client_secret.json > ~/.config/googleforms/credentials.json
-chmod 600 ~/.config/googleforms/credentials.json
+mkdir -p ~/.config/googleforms
+(umask 077; googleforms-login --client-secret-file=/path/to/client_secret.json > ~/.config/googleforms/credentials.json)
 ```
 
 ブラウザが開くので、1 のプロジェクトを作ったアカウントで同意する。案内と認可 URL は標準エラーに、資格情報だけが標準出力に出る。
@@ -152,8 +152,8 @@ mise exec -- terraform -chdir=examples plan
 1. `googleforms-login` を `--scopes` 付きで実行し直して資格情報を作り直す
 
    ```sh
-   googleforms-login --client-secret-file=/path/to/client_secret.json \
-     --scopes=https://www.googleapis.com/auth/drive > ~/.config/googleforms/credentials.json
+   (umask 077; googleforms-login --client-secret-file=/path/to/client_secret.json \
+     --scopes=https://www.googleapis.com/auth/drive > ~/.config/googleforms/credentials.json)
    ```
 
 2. provider の `scopes` に `drive` を書く
@@ -342,3 +342,4 @@ mise run lint      # golangci-lint run
 mise run fmt       # golangci-lint fmt
 ```
 
+タスクは [mise.toml](mise.toml) の `[tasks]` に書いてある。`mise tasks` で一覧を出せる。`lint` と `fmt` は mise.toml で固定した版の `golangci-lint` を使う。
