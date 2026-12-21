@@ -17,12 +17,11 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
-	"google.golang.org/api/forms/v1"
+	formsapi "google.golang.org/api/forms/v1"
 	gapi "google.golang.org/api/googleapi"
 
-	"github.com/rin2yh/terraform-provider-googleforms/internal/formdiff"
-	"github.com/rin2yh/terraform-provider-googleforms/internal/googleapi"
-	"github.com/rin2yh/terraform-provider-googleforms/internal/model"
+	"github.com/rin2yh/terraform-provider-googleforms/internal/drive"
+	"github.com/rin2yh/terraform-provider-googleforms/internal/forms"
 )
 
 var (
@@ -39,7 +38,8 @@ const driveScopeHint = "Drive からフォームのファイルが見えない�
 	"あれば、資格情報の利用者がファイルに触れる権限（共有ドライブならコンテンツ管理者など）を持つか確かめる。"
 
 type formResource struct {
-	client googleapi.Client
+	forms forms.API
+	drive drive.API
 }
 
 // NewFormResource returns the googleforms_form resource.
@@ -131,8 +131,8 @@ func (r *formResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 							Required:    true,
 							Validators: []validator.String{
 								stringvalidator.OneOf(
-									string(model.ShortAnswer), string(model.Paragraph), string(model.Radio),
-									string(model.Checkbox), string(model.Dropdown), string(model.Section),
+									string(forms.ShortAnswer), string(forms.Paragraph), string(forms.Radio),
+									string(forms.Checkbox), string(forms.Dropdown), string(forms.Section),
 								),
 							},
 						},
@@ -178,13 +178,14 @@ func (r *formResource) Configure(_ context.Context, req resource.ConfigureReques
 	if req.ProviderData == nil {
 		return
 	}
-	c, ok := req.ProviderData.(googleapi.Client)
+	c, ok := req.ProviderData.(*clients)
 	if !ok {
 		resp.Diagnostics.AddError("Unexpected provider data",
-			fmt.Sprintf("expected googleapi.Client, got %T", req.ProviderData))
+			fmt.Sprintf("expected *provider.clients, got %T", req.ProviderData))
 		return
 	}
-	r.client = c
+	r.forms = c.forms
+	r.drive = c.drive
 }
 
 func (r *formResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
@@ -217,7 +218,7 @@ func (r *formResource) ValidateConfig(ctx context.Context, req resource.Validate
 // left to apply time.
 func validateItems(ctx context.Context, items []formItemModel) diag.Diagnostics {
 	var diags diag.Diagnostics
-	mitems := make([]model.Item, 0, len(items))
+	mitems := make([]forms.Item, 0, len(items))
 	for i, it := range items {
 		if it.Key.IsUnknown() || it.Type.IsUnknown() || it.Required.IsUnknown() || it.Options.IsUnknown() {
 			return diags
@@ -227,7 +228,7 @@ func validateItems(ctx context.Context, items []formItemModel) diag.Diagnostics 
 				return diags
 			}
 		}
-		if it.Type.ValueString() != string(model.Section) && !it.Title.IsUnknown() && it.Title.ValueString() == "" {
+		if it.Type.ValueString() != string(forms.Section) && !it.Title.IsUnknown() && it.Title.ValueString() == "" {
 			diags.AddAttributeError(path.Root("items").AtListIndex(i).AtName("title"), "Missing title",
 				fmt.Sprintf("item %d (key %q): title is required except for sections", i, it.Key.ValueString()))
 		}
@@ -238,7 +239,7 @@ func validateItems(ctx context.Context, items []formItemModel) diag.Diagnostics 
 		}
 		mitems = append(mitems, mi)
 	}
-	if err := formdiff.Validate(mitems); err != nil {
+	if err := forms.Validate(mitems); err != nil {
 		diags.AddAttributeError(path.Root("items"), "Invalid items", err.Error())
 	}
 	return diags
@@ -262,7 +263,7 @@ func (r *formResource) Create(ctx context.Context, req resource.CreateRequest, r
 	if !plan.DocumentTitle.IsUnknown() {
 		documentTitle = plan.DocumentTitle.ValueString()
 	}
-	created, err := r.client.CreateForm(ctx, desired.Title, documentTitle)
+	created, err := r.forms.CreateForm(ctx, desired.Title, documentTitle)
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to create form", err.Error())
 		return
@@ -279,31 +280,31 @@ func (r *formResource) Create(ctx context.Context, req resource.CreateRequest, r
 	}
 
 	if folder := plan.FolderID; !folder.IsNull() && !folder.IsUnknown() && folder.ValueString() != "" {
-		loc, err := r.client.GetFileLocation(ctx, formID)
+		loc, err := r.drive.GetFileLocation(ctx, formID)
 		if err != nil {
 			resp.Diagnostics.AddError("Failed to read the form's Drive location", err.Error())
 			return
 		}
 		if loc.ParentID != folder.ValueString() {
-			if err := r.client.MoveFile(ctx, formID, loc.ParentID, folder.ValueString()); err != nil {
+			if err := r.drive.MoveFile(ctx, formID, loc.ParentID, folder.ValueString()); err != nil {
 				resp.Diagnostics.AddError("Failed to move the form", err.Error())
 				return
 			}
 		}
 	}
 
-	current, err := formdiff.FromAPI(created)
+	current, err := forms.FromAPI(created)
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to read the created form", err.Error())
 		return
 	}
-	reqs, err := formdiff.Diff(current, desired)
+	reqs, err := forms.Diff(current, desired)
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to plan form changes", err.Error())
 		return
 	}
 	if len(reqs) > 0 {
-		if _, err := r.client.BatchUpdate(ctx, formID, &forms.BatchUpdateFormRequest{Requests: reqs}); err != nil {
+		if _, err := r.forms.BatchUpdate(ctx, formID, &formsapi.BatchUpdateFormRequest{Requests: reqs}); err != nil {
 			resp.Diagnostics.AddError("Failed to update the form", err.Error())
 			return
 		}
@@ -315,7 +316,7 @@ func (r *formResource) Create(ctx context.Context, req resource.CreateRequest, r
 				"The API created a legacy form, whose publish settings cannot be changed.")
 			return
 		}
-	} else if err := r.client.SetPublishSettings(ctx, formID, desired.Published, desired.AcceptingResponses); err != nil {
+	} else if err := r.forms.SetPublishSettings(ctx, formID, desired.Published, desired.AcceptingResponses); err != nil {
 		resp.Diagnostics.AddError("Failed to set publish settings", err.Error())
 		return
 	}
@@ -336,33 +337,33 @@ func (r *formResource) Create(ctx context.Context, req resource.CreateRequest, r
 
 // fetch reads the form and its Drive location. Unlike refreshState, any
 // error, including a Drive 403/404, is returned as is.
-func (r *formResource) fetch(ctx context.Context, formID string) (model.Form, googleapi.FileLocation, error) {
-	f, err := r.client.GetForm(ctx, formID)
+func (r *formResource) fetch(ctx context.Context, formID string) (forms.Form, drive.FileLocation, error) {
+	f, err := r.forms.GetForm(ctx, formID)
 	if err != nil {
-		return model.Form{}, googleapi.FileLocation{}, err
+		return forms.Form{}, drive.FileLocation{}, err
 	}
-	remote, err := formdiff.FromAPI(f)
+	remote, err := forms.FromAPI(f)
 	if err != nil {
-		return model.Form{}, googleapi.FileLocation{}, err
+		return forms.Form{}, drive.FileLocation{}, err
 	}
-	loc, err := r.client.GetFileLocation(ctx, formID)
+	loc, err := r.drive.GetFileLocation(ctx, formID)
 	if err != nil {
-		return model.Form{}, googleapi.FileLocation{}, err
+		return forms.Form{}, drive.FileLocation{}, err
 	}
 	return remote, loc, nil
 }
 
 // keyItemsFunc gives keys to the items read from the API.
-type keyItemsFunc func(remote []model.Item) ([]model.Item, error)
+type keyItemsFunc func(remote []forms.Item) ([]forms.Item, error)
 
 // keysByPosition keys remote items by their position in desired, checking
 // that the types match. Use it right after the items were written.
-func keysByPosition(desired []model.Item) keyItemsFunc {
-	return func(remote []model.Item) ([]model.Item, error) {
+func keysByPosition(desired []forms.Item) keyItemsFunc {
+	return func(remote []forms.Item) ([]forms.Item, error) {
 		if len(remote) != len(desired) {
 			return nil, fmt.Errorf("the form has %d items, want %d", len(remote), len(desired))
 		}
-		out := make([]model.Item, len(remote))
+		out := make([]forms.Item, len(remote))
 		for i, it := range remote {
 			if it.Type != desired[i].Type {
 				return nil, fmt.Errorf("item %d (key %q) has type %q, want %q", i, desired[i].Key, it.Type, desired[i].Type)
@@ -374,11 +375,11 @@ func keysByPosition(desired []model.Item) keyItemsFunc {
 	}
 }
 
-// keysFromPrior keys remote items with formdiff.AssignKeys: an item keeps the
+// keysFromPrior keys remote items with forms.AssignKeys: an item keeps the
 // key prior gave its item ID, and an unknown item is keyed by its item ID.
-func keysFromPrior(prior []model.Item) keyItemsFunc {
-	return func(remote []model.Item) ([]model.Item, error) {
-		return formdiff.AssignKeys(remote, prior), nil
+func keysFromPrior(prior []forms.Item) keyItemsFunc {
+	return func(remote []forms.Item) ([]forms.Item, error) {
+		return forms.AssignKeys(remote, prior), nil
 	}
 }
 
@@ -392,15 +393,15 @@ func keysFromPrior(prior []model.Item) keyItemsFunc {
 // and drive_id and adds a warning.
 func (r *formResource) refreshState(ctx context.Context, m *formResourceModel, keyItems keyItemsFunc, prior []formItemModel) (gone bool, diags diag.Diagnostics) {
 	formID := m.ID.ValueString()
-	f, err := r.client.GetForm(ctx, formID)
-	if googleapi.IsNotFound(err) {
+	f, err := r.forms.GetForm(ctx, formID)
+	if isNotFound(err) {
 		return true, diags
 	}
 	if err != nil {
 		diags.AddError("Failed to read form", err.Error())
 		return false, diags
 	}
-	remote, err := formdiff.FromAPI(f)
+	remote, err := forms.FromAPI(f)
 	if err != nil {
 		diags.AddError("Failed to read form", err.Error())
 		return false, diags
@@ -411,21 +412,21 @@ func (r *formResource) refreshState(ctx context.Context, m *formResourceModel, k
 		return false, diags
 	}
 
-	loc := googleapi.FileLocation{}
+	loc := drive.FileLocation{}
 	if !m.FolderID.IsUnknown() {
 		loc.ParentID = m.FolderID.ValueString()
 	}
 	if !m.DriveID.IsUnknown() {
 		loc.DriveID = m.DriveID.ValueString()
 	}
-	switch got, err := r.client.GetFileLocation(ctx, formID); {
+	switch got, err := r.drive.GetFileLocation(ctx, formID); {
 	case err == nil && got.Trashed:
 		diags.AddWarning("Form is in the trash",
 			fmt.Sprintf("Form %s is in the Drive trash, so it is treated as deleted.", formID))
 		return true, diags
 	case err == nil:
 		loc = got
-	case googleapi.IsNotFound(err) || isForbidden(err):
+	case isNotFound(err) || isForbidden(err):
 		diags.AddWarning("Cannot read the form's Drive location", driveScopeHint+"\n\n"+err.Error())
 	default:
 		diags.AddError("Failed to read the form's Drive location", err.Error())
@@ -495,7 +496,7 @@ func (r *formResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	priorItems := make([]model.Item, 0, len(prior))
+	priorItems := make([]forms.Item, 0, len(prior))
 	for _, p := range prior {
 		mi, d := p.toModel(ctx)
 		resp.Diagnostics.Append(d...)
@@ -525,18 +526,18 @@ func (r *formResource) Delete(ctx context.Context, req resource.DeleteRequest, r
 	}
 	formID := state.ID.ValueString()
 
-	err := r.client.TrashForm(ctx, formID)
+	err := r.drive.TrashFile(ctx, formID)
 	if err == nil {
 		return
 	}
-	if !googleapi.IsNotFound(err) {
+	if !isNotFound(err) {
 		resp.Diagnostics.AddError("Failed to trash form", err.Error())
 		return
 	}
 	// Drive says 404: either the form is gone or Drive cannot see it.
-	_, getErr := r.client.GetForm(ctx, formID)
+	_, getErr := r.forms.GetForm(ctx, formID)
 	switch {
-	case googleapi.IsNotFound(getErr):
+	case isNotFound(getErr):
 		resp.Diagnostics.AddWarning("Form already gone",
 			fmt.Sprintf("Form %s was not found, so it is treated as deleted. If it still exists, access to it may have been lost.", formID))
 	case getErr != nil:
@@ -549,6 +550,12 @@ func (r *formResource) Delete(ctx context.Context, req resource.DeleteRequest, r
 
 func (r *formResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
+}
+
+// isNotFound reports whether err is a 404 response from a Google API.
+func isNotFound(err error) bool {
+	apiErr, ok := errors.AsType[*gapi.Error](err)
+	return ok && apiErr.Code == http.StatusNotFound
 }
 
 // isForbidden reports whether err is a 403 response from a Google API.

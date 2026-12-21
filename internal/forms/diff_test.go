@@ -1,4 +1,4 @@
-package formdiff
+package forms
 
 import (
 	"encoding/json"
@@ -10,21 +10,19 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
-	"google.golang.org/api/forms/v1"
-
-	"github.com/rin2yh/terraform-provider-googleforms/internal/model"
+	formsapi "google.golang.org/api/forms/v1"
 )
 
 // item builds an existing item whose IDs derive from its key.
-func item(key string, t model.ItemType, title string, opts ...string) model.Item {
-	it := model.Item{Key: key, ItemID: "id-" + key, Type: t, Title: title, Options: opts}
-	if t != model.Section {
+func item(key string, t ItemType, title string, opts ...string) Item {
+	it := Item{Key: key, ItemID: "id-" + key, Type: t, Title: title, Options: opts}
+	if t != Section {
 		it.QuestionID = "q-" + key
 	}
 	return it
 }
 
-func short(key, title string) model.Item { return item(key, model.ShortAnswer, title) }
+func short(key, title string) Item { return item(key, ShortAnswer, title) }
 
 // wireJSON returns the JSON the client library would send for v.
 func wireJSON(t *testing.T, v any) map[string]any {
@@ -41,7 +39,7 @@ func wireJSON(t *testing.T, v any) map[string]any {
 }
 
 // wireIndex returns the index of loc, failing if it would not be sent.
-func wireIndex(t *testing.T, loc *forms.Location) int {
+func wireIndex(t *testing.T, loc *formsapi.Location) int {
 	t.Helper()
 	if loc == nil {
 		t.Fatal("location is nil")
@@ -54,7 +52,7 @@ func wireIndex(t *testing.T, loc *forms.Location) int {
 }
 
 // checkWireQuestion fails if a question's zero-valued booleans would be lost.
-func checkWireQuestion(t *testing.T, it *forms.Item) {
+func checkWireQuestion(t *testing.T, it *formsapi.Item) {
 	t.Helper()
 	if it.QuestionItem == nil {
 		return
@@ -72,7 +70,7 @@ func checkWireQuestion(t *testing.T, it *forms.Item) {
 
 // apply simulates a batchUpdate: it applies reqs in order to f. Created items
 // get fresh IDs and no key; kept items keep their key and IDs.
-func apply(t *testing.T, f model.Form, reqs []*forms.Request) model.Form {
+func apply(t *testing.T, f Form, reqs []*formsapi.Request) Form {
 	t.Helper()
 	f.Items = slices.Clone(f.Items)
 	next := 0
@@ -116,7 +114,7 @@ func apply(t *testing.T, f model.Form, reqs []*forms.Request) model.Form {
 			}
 			next++
 			it.ItemID = fmt.Sprintf("new-%d", next)
-			if it.Type != model.Section {
+			if it.Type != Section {
 				it.QuestionID = fmt.Sprintf("newq-%d", next)
 			}
 			f.Items = slices.Insert(f.Items, i, it)
@@ -171,10 +169,10 @@ func apply(t *testing.T, f model.Form, reqs []*forms.Request) model.Form {
 
 // checkApplied fails unless got has desired's content and order, and every
 // item that kept its identity sits where desired puts its key.
-func checkApplied(t *testing.T, got, desired model.Form) {
+func checkApplied(t *testing.T, got, desired Form) {
 	t.Helper()
 	ignore := cmp.Options{
-		cmpopts.IgnoreFields(model.Item{}, "Key", "ItemID", "QuestionID"),
+		cmpopts.IgnoreFields(Item{}, "Key", "ItemID", "QuestionID"),
 		cmpopts.EquateEmpty(),
 	}
 	if d := cmp.Diff(desired, got, ignore); d != "" {
@@ -187,7 +185,7 @@ func checkApplied(t *testing.T, got, desired model.Form) {
 	}
 }
 
-func kinds(reqs []*forms.Request) []string {
+func kinds(reqs []*formsapi.Request) []string {
 	var out []string
 	for _, r := range reqs {
 		switch {
@@ -210,26 +208,26 @@ func kinds(reqs []*forms.Request) []string {
 
 func TestDiffApplies(t *testing.T) {
 	a, b, c, d := short("a", "A"), short("b", "B"), short("c", "C"), short("d", "D")
-	x := model.Item{Key: "x", Type: model.Paragraph, Title: "X"}
-	base := model.Form{Title: "T", Description: "D", EmailCollectionType: "DO_NOT_COLLECT"}
-	form := func(items ...model.Item) model.Form {
+	x := Item{Key: "x", Type: Paragraph, Title: "X"}
+	base := Form{Title: "T", Description: "D", EmailCollectionType: "DO_NOT_COLLECT"}
+	form := func(items ...Item) Form {
 		f := base
 		f.Items = items
 		return f
 	}
-	retitled := func(it model.Item, title string) model.Item {
+	retitled := func(it Item, title string) Item {
 		it.Title = title
 		return it
 	}
-	retyped := func(it model.Item, typ model.ItemType) model.Item {
+	retyped := func(it Item, typ ItemType) Item {
 		it.Type = typ
 		return it
 	}
 
 	tests := []struct {
 		name    string
-		current model.Form
-		desired model.Form
+		current Form
+		desired Form
 		want    []string
 	}{
 		{
@@ -301,13 +299,13 @@ func TestDiffApplies(t *testing.T) {
 		{
 			name:    "type change recreates",
 			current: form(a, b, c),
-			desired: form(a, retyped(b, model.Paragraph), c),
+			desired: form(a, retyped(b, Paragraph), c),
 			want:    []string{"delete@1", "create@1"},
 		},
 		{
 			name:    "type change to choice recreates",
 			current: form(a, b),
-			desired: form(a, item("b", model.Radio, "B", "1", "2")),
+			desired: form(a, item("b", Radio, "B", "1", "2")),
 			want:    []string{"delete@1", "create@1"},
 		},
 		{
@@ -319,7 +317,7 @@ func TestDiffApplies(t *testing.T) {
 		{
 			name:    "mixed",
 			current: form(a, b, c, d),
-			desired: form(retitled(d, "D2"), x, retyped(a, model.Section), c),
+			desired: form(retitled(d, "D2"), x, retyped(a, Section), c),
 			want: []string{
 				"delete@1", "delete@0",
 				"move@1->0", "create@1", "create@2",
@@ -329,19 +327,19 @@ func TestDiffApplies(t *testing.T) {
 		{
 			name:    "info only",
 			current: form(a),
-			desired: model.Form{Title: "T2", Description: "D2", EmailCollectionType: "DO_NOT_COLLECT", Items: []model.Item{a}},
+			desired: Form{Title: "T2", Description: "D2", EmailCollectionType: "DO_NOT_COLLECT", Items: []Item{a}},
 			want:    []string{"info"},
 		},
 		{
 			name:    "settings only",
 			current: form(a),
-			desired: model.Form{Title: "T", Description: "D", EmailCollectionType: "VERIFIED", Items: []model.Item{a}},
+			desired: Form{Title: "T", Description: "D", EmailCollectionType: "VERIFIED", Items: []Item{a}},
 			want:    []string{"settings"},
 		},
 		{
 			name:    "info, settings and items",
 			current: form(a),
-			desired: model.Form{Title: "T2", Description: "D", EmailCollectionType: "VERIFIED", Items: []model.Item{a, x}},
+			desired: Form{Title: "T2", Description: "D", EmailCollectionType: "VERIFIED", Items: []Item{a, x}},
 			want:    []string{"info", "settings", "create@1"},
 		},
 	}
@@ -360,9 +358,9 @@ func TestDiffApplies(t *testing.T) {
 }
 
 func TestDiffRandom(t *testing.T) {
-	types := []model.ItemType{model.ShortAnswer, model.Paragraph, model.Radio, model.Checkbox, model.Dropdown, model.Section}
+	types := []ItemType{ShortAnswer, Paragraph, Radio, Checkbox, Dropdown, Section}
 	rng := rand.New(rand.NewPCG(1, 2))
-	randItem := func(key string) model.Item {
+	randItem := func(key string) Item {
 		typ := types[rng.IntN(len(types))]
 		it := item(key, typ, fmt.Sprintf("%s-%d", key, rng.IntN(3)))
 		if rng.IntN(2) == 0 {
@@ -370,28 +368,28 @@ func TestDiffRandom(t *testing.T) {
 		}
 		if _, choice := choiceTypes[typ]; choice {
 			it.Options = []string{"o1", "o2", "o3"}[:1+rng.IntN(3)]
-		} else if typ != model.Section {
+		} else if typ != Section {
 			it.Required = rng.IntN(2) == 0
 		}
 		return it
 	}
 	for n := range 500 {
-		var cur []model.Item
+		var cur []Item
 		for i := range rng.IntN(7) {
 			cur = append(cur, randItem(fmt.Sprintf("k%d", i)))
 		}
-		var des []model.Item
+		var des []Item
 		for i := range rng.IntN(7) {
 			des = append(des, randItem(fmt.Sprintf("k%d", i+rng.IntN(3))))
 		}
 		seen := map[string]bool{}
-		des = slices.DeleteFunc(des, func(it model.Item) bool {
+		des = slices.DeleteFunc(des, func(it Item) bool {
 			dup := seen[it.Key]
 			seen[it.Key] = true
 			return dup
 		})
 		rng.Shuffle(len(des), func(i, j int) { des[i], des[j] = des[j], des[i] })
-		current, desired := model.Form{Items: cur}, model.Form{Items: des}
+		current, desired := Form{Items: cur}, Form{Items: des}
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
 			reqs, err := Diff(current, desired)
 			if err != nil {
@@ -403,34 +401,34 @@ func TestDiffRandom(t *testing.T) {
 }
 
 func TestDiffItemMasks(t *testing.T) {
-	radio := item("r", model.Radio, "R", "1", "2")
+	radio := item("r", Radio, "R", "1", "2")
 	text := short("s", "S")
-	sec := item("p", model.Section, "P")
+	sec := item("p", Section, "P")
 	tests := []struct {
 		name     string
-		current  model.Item
-		desired  func(model.Item) model.Item
+		current  Item
+		desired  func(Item) Item
 		wantMask string
 	}{
-		{"title", text, func(i model.Item) model.Item { i.Title = "S2"; return i }, "title"},
-		{"description", text, func(i model.Item) model.Item { i.Description = "d"; return i }, "description"},
-		{"required", text, func(i model.Item) model.Item { i.Required = true; return i }, "questionItem.question.required"},
-		{"options", radio, func(i model.Item) model.Item { i.Options = []string{"2", "1"}; return i }, "questionItem.question.choiceQuestion.options"},
+		{"title", text, func(i Item) Item { i.Title = "S2"; return i }, "title"},
+		{"description", text, func(i Item) Item { i.Description = "d"; return i }, "description"},
+		{"required", text, func(i Item) Item { i.Required = true; return i }, "questionItem.question.required"},
+		{"options", radio, func(i Item) Item { i.Options = []string{"2", "1"}; return i }, "questionItem.question.choiceQuestion.options"},
 		{
 			"all",
 			radio,
-			func(i model.Item) model.Item {
+			func(i Item) Item {
 				i.Title, i.Description, i.Required, i.Options = "R2", "d", true, []string{"3"}
 				return i
 			},
 			"title,description,questionItem.question.required,questionItem.question.choiceQuestion.options",
 		},
-		{"section title", sec, func(i model.Item) model.Item { i.Title = "P2"; return i }, "title"},
+		{"section title", sec, func(i Item) Item { i.Title = "P2"; return i }, "title"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			current := model.Form{Items: []model.Item{tt.current}}
-			desired := model.Form{Items: []model.Item{tt.desired(tt.current)}}
+			current := Form{Items: []Item{tt.current}}
+			desired := Form{Items: []Item{tt.desired(tt.current)}}
 			reqs, err := Diff(current, desired)
 			if err != nil {
 				t.Fatalf("Diff: %v", err)
@@ -445,7 +443,7 @@ func TestDiffItemMasks(t *testing.T) {
 			if u.Item.ItemId != tt.current.ItemID {
 				t.Errorf("itemId = %q, want %q", u.Item.ItemId, tt.current.ItemID)
 			}
-			if tt.current.Type != model.Section {
+			if tt.current.Type != Section {
 				if got := u.Item.QuestionItem.Question.QuestionId; got != tt.current.QuestionID {
 					t.Errorf("questionId = %q, want %q", got, tt.current.QuestionID)
 				}
@@ -460,15 +458,15 @@ func TestDiffItemMasks(t *testing.T) {
 }
 
 func TestDiffInfoMask(t *testing.T) {
-	cur := model.Form{Title: "T", Description: "D"}
+	cur := Form{Title: "T", Description: "D"}
 	tests := []struct {
 		name     string
-		desired  model.Form
+		desired  Form
 		wantMask string
 	}{
-		{"title", model.Form{Title: "T2", Description: "D"}, "title"},
-		{"description", model.Form{Title: "T", Description: "D2"}, "description"},
-		{"both", model.Form{Title: "T2", Description: "D2"}, "title,description"},
+		{"title", Form{Title: "T2", Description: "D"}, "title"},
+		{"description", Form{Title: "T", Description: "D2"}, "description"},
+		{"both", Form{Title: "T2", Description: "D2"}, "title,description"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -487,7 +485,7 @@ func TestDiffInfoMask(t *testing.T) {
 }
 
 func TestDiffSettingsUnmanaged(t *testing.T) {
-	reqs, err := Diff(model.Form{EmailCollectionType: "VERIFIED"}, model.Form{})
+	reqs, err := Diff(Form{EmailCollectionType: "VERIFIED"}, Form{})
 	if err != nil {
 		t.Fatalf("Diff: %v", err)
 	}
@@ -499,19 +497,19 @@ func TestDiffSettingsUnmanaged(t *testing.T) {
 // TestDiffForceSendFields checks the JSON on the wire, since omitempty drops
 // index 0, false booleans and cleared strings unless forced.
 func TestDiffForceSendFields(t *testing.T) {
-	cur := model.Form{
+	cur := Form{
 		Title:       "T",
 		Description: "D",
-		Items: []model.Item{
-			func() model.Item { i := short("a", "A"); i.Required = true; i.Description = "old"; return i }(),
+		Items: []Item{
+			func() Item { i := short("a", "A"); i.Required = true; i.Description = "old"; return i }(),
 			short("b", "B"),
 		},
 	}
-	des := model.Form{
+	des := Form{
 		Title:       "T",
 		Description: "",
-		Items: []model.Item{
-			{Key: "x", Type: model.ShortAnswer, Title: "X"},
+		Items: []Item{
+			{Key: "x", Type: ShortAnswer, Title: "X"},
 			short("b", "B"),
 			short("a", "A"),
 		},
@@ -540,8 +538,8 @@ func TestDiffForceSendFields(t *testing.T) {
 }
 
 func TestDiffMoveToIndexZero(t *testing.T) {
-	reqs, err := Diff(model.Form{Items: []model.Item{short("a", "A"), short("b", "B")}},
-		model.Form{Items: []model.Item{short("b", "B"), short("a", "A")}})
+	reqs, err := Diff(Form{Items: []Item{short("a", "A"), short("b", "B")}},
+		Form{Items: []Item{short("b", "B"), short("a", "A")}})
 	if err != nil {
 		t.Fatalf("Diff: %v", err)
 	}
@@ -555,7 +553,7 @@ func TestDiffMoveToIndexZero(t *testing.T) {
 }
 
 func TestDiffDeleteIndexZero(t *testing.T) {
-	reqs, err := Diff(model.Form{Items: []model.Item{short("a", "A")}}, model.Form{})
+	reqs, err := Diff(Form{Items: []Item{short("a", "A")}}, Form{})
 	if err != nil {
 		t.Fatalf("Diff: %v", err)
 	}
@@ -571,23 +569,23 @@ func TestDiffDeleteIndexZero(t *testing.T) {
 func TestDiffErrors(t *testing.T) {
 	tests := []struct {
 		name    string
-		current model.Form
-		desired model.Form
+		current Form
+		desired Form
 		wantErr string
 	}{
 		{
 			name:    "invalid desired",
-			desired: model.Form{Items: []model.Item{{Key: "a", Type: "bogus"}}},
+			desired: Form{Items: []Item{{Key: "a", Type: "bogus"}}},
 			wantErr: "unknown type",
 		},
 		{
 			name:    "current without key",
-			current: model.Form{Items: []model.Item{{Type: model.ShortAnswer}}},
+			current: Form{Items: []Item{{Type: ShortAnswer}}},
 			wantErr: "has no key",
 		},
 		{
 			name:    "current duplicate key",
-			current: model.Form{Items: []model.Item{short("a", "A"), short("a", "A")}},
+			current: Form{Items: []Item{short("a", "A"), short("a", "A")}},
 			wantErr: "duplicate key",
 		},
 	}

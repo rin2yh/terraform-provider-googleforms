@@ -11,7 +11,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 
-	"github.com/rin2yh/terraform-provider-googleforms/internal/googleapi"
+	"github.com/rin2yh/terraform-provider-googleforms/internal/auth"
 )
 
 func providerSchema(t *testing.T, p provider.Provider) provider.SchemaResponse {
@@ -72,9 +72,6 @@ func TestProviderResources(t *testing.T) {
 	}
 }
 
-// fakeClient stands in for the Google API client in Configure tests.
-type fakeClient struct{ googleapi.Client }
-
 func TestProviderConfigure(t *testing.T) {
 	ctx := context.Background()
 	stringList := tftypes.List{ElementType: tftypes.String}
@@ -97,13 +94,13 @@ func TestProviderConfigure(t *testing.T) {
 		name      string
 		raw       tftypes.Value
 		clientErr error
-		wantCfg   *googleapi.Config
+		wantCfg   *auth.Config
 		wantErr   bool
 	}{
 		{
 			name:    "all null",
 			raw:     config(nullString, nullString, nullList),
-			wantCfg: &googleapi.Config{},
+			wantCfg: &auth.Config{},
 		},
 		{
 			name: "all set",
@@ -111,14 +108,14 @@ func TestProviderConfigure(t *testing.T) {
 				tftypes.NewValue(tftypes.String, "/path/key.json"),
 				tftypes.NewValue(tftypes.String, "user@example.com"),
 				tftypes.NewValue(stringList, []tftypes.Value{
-					tftypes.NewValue(tftypes.String, googleapi.ScopeFormsBody),
-					tftypes.NewValue(tftypes.String, googleapi.ScopeDrive),
+					tftypes.NewValue(tftypes.String, auth.ScopeFormsBody),
+					tftypes.NewValue(tftypes.String, auth.ScopeDrive),
 				}),
 			),
-			wantCfg: &googleapi.Config{
+			wantCfg: &auth.Config{
 				Credentials:     "/path/key.json",
 				ImpersonateUser: "user@example.com",
-				Scopes:          []string{googleapi.ScopeFormsBody, googleapi.ScopeDrive},
+				Scopes:          []string{auth.ScopeFormsBody, auth.ScopeDrive},
 			},
 		},
 		{
@@ -135,22 +132,22 @@ func TestProviderConfigure(t *testing.T) {
 			name:      "client error",
 			raw:       config(nullString, nullString, nullList),
 			clientErr: errors.New("no credentials"),
-			wantCfg:   &googleapi.Config{},
+			wantCfg:   &auth.Config{},
 			wantErr:   true,
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var gotCfg *googleapi.Config
-			client := &fakeClient{}
+			var gotCfg *auth.Config
+			built := &clients{}
 			p := &googleFormsProvider{
 				version: "test",
-				newClient: func(_ context.Context, cfg googleapi.Config) (googleapi.Client, error) {
+				newClients: func(_ context.Context, cfg auth.Config) (*clients, error) {
 					gotCfg = &cfg
 					if tt.clientErr != nil {
 						return nil, tt.clientErr
 					}
-					return client, nil
+					return built, nil
 				},
 			}
 			req := provider.ConfigureRequest{
@@ -163,7 +160,7 @@ func TestProviderConfigure(t *testing.T) {
 				t.Fatalf("HasError() = %v, want %v: %v", got, tt.wantErr, resp.Diagnostics)
 			}
 			if diff := cmp.Diff(tt.wantCfg, gotCfg); diff != "" {
-				t.Errorf("config passed to newClient mismatch (-want +got):\n%s", diff)
+				t.Errorf("config passed to newClients mismatch (-want +got):\n%s", diff)
 			}
 			if tt.wantErr {
 				if resp.ResourceData != nil {
@@ -171,8 +168,8 @@ func TestProviderConfigure(t *testing.T) {
 				}
 				return
 			}
-			if resp.ResourceData != client || resp.DataSourceData != client {
-				t.Errorf("ResourceData/DataSourceData were not set to the client")
+			if resp.ResourceData != built || resp.DataSourceData != built {
+				t.Errorf("ResourceData/DataSourceData were not set to the clients")
 			}
 		})
 	}

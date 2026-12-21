@@ -1,5 +1,7 @@
-// Package model defines the provider-internal representation of a Google Form.
-package model
+package forms
+
+// This file defines the provider-internal (model) representation of a Google
+// Form.
 
 // ItemType is the kind of a form item.
 type ItemType string

@@ -1,4 +1,4 @@
-package formdiff
+package forms
 
 import (
 	"errors"
@@ -6,9 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"google.golang.org/api/forms/v1"
-
-	"github.com/rin2yh/terraform-provider-googleforms/internal/model"
+	formsapi "google.golang.org/api/forms/v1"
 )
 
 // Update masks for updateItem.
@@ -23,11 +21,11 @@ const (
 // are matched by key, so both forms' items must carry keys (see AssignKeys).
 // The requests are meant to be sent in order in a single batchUpdate.
 // Publish state is not compared.
-func Diff(current, desired model.Form) ([]*forms.Request, error) {
+func Diff(current, desired Form) ([]*formsapi.Request, error) {
 	if err := Validate(desired.Items); err != nil {
 		return nil, fmt.Errorf("desired items: %w", err)
 	}
-	curByKey := make(map[string]model.Item, len(current.Items))
+	curByKey := make(map[string]Item, len(current.Items))
 	for i, it := range current.Items {
 		if it.Key == "" {
 			return nil, fmt.Errorf("current item %d has no key", i)
@@ -38,7 +36,7 @@ func Diff(current, desired model.Form) ([]*forms.Request, error) {
 		curByKey[it.Key] = it
 	}
 
-	var reqs []*forms.Request
+	var reqs []*formsapi.Request
 	if r := formInfoRequest(current, desired); r != nil {
 		reqs = append(reqs, r)
 	}
@@ -58,7 +56,7 @@ func Diff(current, desired model.Form) ([]*forms.Request, error) {
 	var work []string
 	for i, c := range slices.Backward(current.Items) {
 		if !kept[c.Key] {
-			reqs = append(reqs, &forms.Request{DeleteItem: &forms.DeleteItemRequest{Location: location(i)}})
+			reqs = append(reqs, &formsapi.Request{DeleteItem: &formsapi.DeleteItemRequest{Location: location(i)}})
 		}
 	}
 	for _, c := range current.Items {
@@ -72,7 +70,7 @@ func Diff(current, desired model.Form) ([]*forms.Request, error) {
 		if !kept[d.Key] {
 			// The API assigns IDs to new items; stale ones must not be sent.
 			d.ItemID, d.QuestionID = "", ""
-			reqs = append(reqs, &forms.Request{CreateItem: &forms.CreateItemRequest{
+			reqs = append(reqs, &formsapi.Request{CreateItem: &formsapi.CreateItemRequest{
 				Item:     ToAPIItem(d),
 				Location: location(i),
 			}})
@@ -84,7 +82,7 @@ func Diff(current, desired model.Form) ([]*forms.Request, error) {
 			return nil, fmt.Errorf("internal error: key %q lost while ordering items", d.Key)
 		}
 		if j != i {
-			reqs = append(reqs, &forms.Request{MoveItem: &forms.MoveItemRequest{
+			reqs = append(reqs, &formsapi.Request{MoveItem: &formsapi.MoveItemRequest{
 				OriginalLocation: location(j),
 				NewLocation:      location(i),
 			}})
@@ -118,7 +116,7 @@ func Diff(current, desired model.Form) ([]*forms.Request, error) {
 		if slices.Contains(mask, maskDescription) {
 			it.ForceSendFields = append(it.ForceSendFields, "Description")
 		}
-		reqs = append(reqs, &forms.Request{UpdateItem: &forms.UpdateItemRequest{
+		reqs = append(reqs, &formsapi.Request{UpdateItem: &formsapi.UpdateItemRequest{
 			Item:       it,
 			Location:   location(i),
 			UpdateMask: strings.Join(mask, ","),
@@ -127,8 +125,8 @@ func Diff(current, desired model.Form) ([]*forms.Request, error) {
 	return reqs, nil
 }
 
-func formInfoRequest(current, desired model.Form) *forms.Request {
-	info := &forms.Info{}
+func formInfoRequest(current, desired Form) *formsapi.Request {
+	info := &formsapi.Info{}
 	var mask []string
 	if current.Title != desired.Title {
 		info.Title = desired.Title
@@ -143,26 +141,26 @@ func formInfoRequest(current, desired model.Form) *forms.Request {
 	if len(mask) == 0 {
 		return nil
 	}
-	return &forms.Request{UpdateFormInfo: &forms.UpdateFormInfoRequest{
+	return &formsapi.Request{UpdateFormInfo: &formsapi.UpdateFormInfoRequest{
 		Info:       info,
 		UpdateMask: strings.Join(mask, ","),
 	}}
 }
 
-func settingsRequest(current, desired model.Form) *forms.Request {
+func settingsRequest(current, desired Form) *formsapi.Request {
 	// An empty desired value means "not managed"; sending it would ask the
 	// API for EMAIL_COLLECTION_TYPE_UNSPECIFIED.
 	if desired.EmailCollectionType == "" || current.EmailCollectionType == desired.EmailCollectionType {
 		return nil
 	}
-	return &forms.Request{UpdateSettings: &forms.UpdateSettingsRequest{
-		Settings:   &forms.FormSettings{EmailCollectionType: desired.EmailCollectionType},
+	return &formsapi.Request{UpdateSettings: &formsapi.UpdateSettingsRequest{
+		Settings:   &formsapi.FormSettings{EmailCollectionType: desired.EmailCollectionType},
 		UpdateMask: "emailCollectionType",
 	}}
 }
 
 // itemMask lists the updateItem mask paths whose values differ.
-func itemMask(current, desired model.Item) []string {
+func itemMask(current, desired Item) []string {
 	var mask []string
 	if current.Title != desired.Title {
 		mask = append(mask, maskTitle)
@@ -170,7 +168,7 @@ func itemMask(current, desired model.Item) []string {
 	if current.Description != desired.Description {
 		mask = append(mask, maskDescription)
 	}
-	if desired.Type == model.Section {
+	if desired.Type == Section {
 		return mask
 	}
 	if current.Required != desired.Required {
@@ -183,11 +181,11 @@ func itemMask(current, desired model.Item) []string {
 }
 
 // location returns a Location that is sent even for index 0.
-func location(i int) *forms.Location {
-	return &forms.Location{Index: int64(i), ForceSendFields: []string{"Index"}}
+func location(i int) *formsapi.Location {
+	return &formsapi.Location{Index: int64(i), ForceSendFields: []string{"Index"}}
 }
 
-func keysOf(items []model.Item) []string {
+func keysOf(items []Item) []string {
 	keys := make([]string, len(items))
 	for i, it := range items {
 		keys[i] = it.Key

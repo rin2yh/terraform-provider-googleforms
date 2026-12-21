@@ -8,10 +8,9 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
-	"google.golang.org/api/forms/v1"
+	formsapi "google.golang.org/api/forms/v1"
 
-	"github.com/rin2yh/terraform-provider-googleforms/internal/formdiff"
-	"github.com/rin2yh/terraform-provider-googleforms/internal/model"
+	"github.com/rin2yh/terraform-provider-googleforms/internal/forms"
 )
 
 var (
@@ -37,7 +36,7 @@ func (r *formResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRe
 		return
 	}
 
-	var prior []model.Item
+	var prior []forms.Item
 	if !req.State.Raw.IsNull() {
 		var state formResourceModel
 		resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -63,10 +62,10 @@ func (r *formResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRe
 }
 
 // planItemIDs sets item_id and question_id of items in place, carrying them
-// over from prior through formdiff.CarryIDs.
-func planItemIDs(ctx context.Context, items []formItemModel, prior []model.Item) diag.Diagnostics {
+// over from prior through forms.CarryIDs.
+func planItemIDs(ctx context.Context, items []formItemModel, prior []forms.Item) diag.Diagnostics {
 	var diags diag.Diagnostics
-	desired := make([]model.Item, len(items))
+	desired := make([]forms.Item, len(items))
 	for i, it := range items {
 		mi, d := it.toModel(ctx)
 		diags.Append(d...)
@@ -75,7 +74,7 @@ func planItemIDs(ctx context.Context, items []formItemModel, prior []model.Item)
 	if diags.HasError() {
 		return diags
 	}
-	carried := formdiff.CarryIDs(desired, prior)
+	carried := forms.CarryIDs(desired, prior)
 	for i := range items {
 		it := &items[i]
 		if it.Key.IsUnknown() || it.Type.IsUnknown() {
@@ -85,7 +84,7 @@ func planItemIDs(ctx context.Context, items []formItemModel, prior []model.Item)
 		}
 		c := carried[i]
 		it.ItemID = knownOrUnknown(c.ItemID)
-		if c.Type == model.Section {
+		if c.Type == forms.Section {
 			it.QuestionID = types.StringNull()
 		} else {
 			it.QuestionID = knownOrUnknown(c.QuestionID)
@@ -124,17 +123,17 @@ func (r *formResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	}
 	formID := state.ID.ValueString()
 
-	f, err := r.client.GetForm(ctx, formID)
+	f, err := r.forms.GetForm(ctx, formID)
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to read form", err.Error())
 		return
 	}
-	current, err := formdiff.FromAPI(f)
+	current, err := forms.FromAPI(f)
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to read form", err.Error())
 		return
 	}
-	current.Items = formdiff.AssignKeys(current.Items, prior)
+	current.Items = forms.AssignKeys(current.Items, prior)
 	if current.EmailCollectionType == "" || current.EmailCollectionType == "EMAIL_COLLECTION_TYPE_UNSPECIFIED" {
 		current.EmailCollectionType = emailDoNotCollect
 	}
@@ -147,17 +146,17 @@ func (r *formResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		return
 	}
 
-	reqs, err := formdiff.Diff(current, desired)
+	reqs, err := forms.Diff(current, desired)
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to plan form changes", err.Error())
 		return
 	}
 
 	if len(reqs) > 0 {
-		_, err := r.client.BatchUpdate(ctx, formID, &forms.BatchUpdateFormRequest{
+		_, err := r.forms.BatchUpdate(ctx, formID, &formsapi.BatchUpdateFormRequest{
 			Requests: reqs,
 			// Fail rather than overwrite edits made since GetForm.
-			WriteControl: &forms.WriteControl{RequiredRevisionId: current.RevisionID},
+			WriteControl: &formsapi.WriteControl{RequiredRevisionId: current.RevisionID},
 		})
 		if err != nil {
 			resp.Diagnostics.AddError("Failed to update the form", err.Error())
@@ -188,14 +187,14 @@ func (r *formResource) Update(ctx context.Context, req resource.UpdateRequest, r
 // moveAndPublish renames the form's Drive file, moves it into the planned
 // folder and sets the planned publish state, skipping whichever is already as
 // planned.
-func (r *formResource) moveAndPublish(ctx context.Context, formID string, plan, state formResourceModel, current, desired model.Form) diag.Diagnostics {
+func (r *formResource) moveAndPublish(ctx context.Context, formID string, plan, state formResourceModel, current, desired forms.Form) diag.Diagnostics {
 	var diags diag.Diagnostics
 	// The document title is the Drive file name, which batchUpdate cannot
 	// change. Rename after batchUpdate: a rename may advance the form's
 	// revision and break batchUpdate's revision check.
 	if title := plan.DocumentTitle; !title.IsNull() && !title.IsUnknown() && title.ValueString() != "" &&
 		title.ValueString() != current.DocumentTitle {
-		if err := r.client.RenameFile(ctx, formID, title.ValueString()); err != nil {
+		if err := r.drive.RenameFile(ctx, formID, title.ValueString()); err != nil {
 			diags.AddError("Failed to rename the form", err.Error())
 			return diags
 		}
@@ -205,13 +204,13 @@ func (r *formResource) moveAndPublish(ctx context.Context, formID string, plan, 
 	// updates of imported forms.
 	if folder := plan.FolderID; !folder.IsNull() && !folder.IsUnknown() && folder.ValueString() != "" &&
 		!folder.Equal(state.FolderID) {
-		loc, err := r.client.GetFileLocation(ctx, formID)
+		loc, err := r.drive.GetFileLocation(ctx, formID)
 		if err != nil {
 			diags.AddError("Failed to read the form's Drive location", err.Error())
 			return diags
 		}
 		if loc.ParentID != folder.ValueString() {
-			if err := r.client.MoveFile(ctx, formID, loc.ParentID, folder.ValueString()); err != nil {
+			if err := r.drive.MoveFile(ctx, formID, loc.ParentID, folder.ValueString()); err != nil {
 				diags.AddError("Failed to move the form", err.Error())
 				return diags
 			}
@@ -219,16 +218,16 @@ func (r *formResource) moveAndPublish(ctx context.Context, formID string, plan, 
 	}
 	if !current.LegacyPublish &&
 		(current.Published != desired.Published || current.AcceptingResponses != desired.AcceptingResponses) {
-		if err := r.client.SetPublishSettings(ctx, formID, desired.Published, desired.AcceptingResponses); err != nil {
+		if err := r.forms.SetPublishSettings(ctx, formID, desired.Published, desired.AcceptingResponses); err != nil {
 			diags.AddError("Failed to set publish settings", err.Error())
 		}
 	}
 	return diags
 }
 
-func toModelItems(ctx context.Context, items []formItemModel) ([]model.Item, diag.Diagnostics) {
+func toModelItems(ctx context.Context, items []formItemModel) ([]forms.Item, diag.Diagnostics) {
 	var diags diag.Diagnostics
-	out := make([]model.Item, 0, len(items))
+	out := make([]forms.Item, 0, len(items))
 	for _, it := range items {
 		mi, d := it.toModel(ctx)
 		diags.Append(d...)

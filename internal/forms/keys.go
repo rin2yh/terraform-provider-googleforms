@@ -1,22 +1,20 @@
-package formdiff
+package forms
 
 import (
 	"errors"
 	"fmt"
-
-	"github.com/rin2yh/terraform-provider-googleforms/internal/model"
 )
 
 // AssignKeys returns a copy of remote whose keys come from prior: an item
 // whose ItemID appears in prior gets that prior key, otherwise its ItemID.
-func AssignKeys(remote, prior []model.Item) []model.Item {
+func AssignKeys(remote, prior []Item) []Item {
 	keyByID := make(map[string]string, len(prior))
 	for _, p := range prior {
 		if p.ItemID != "" {
 			keyByID[p.ItemID] = p.Key
 		}
 	}
-	out := make([]model.Item, len(remote))
+	out := make([]Item, len(remote))
 	for i, r := range remote {
 		r.Key = r.ItemID
 		if k, ok := keyByID[r.ItemID]; ok && k != "" {
@@ -30,12 +28,12 @@ func AssignKeys(remote, prior []model.Item) []model.Item {
 // CarryIDs returns a copy of desired whose ItemID and QuestionID come from the
 // prior item with the same key and type. Items without such a prior item get
 // empty IDs, since the API will assign new ones.
-func CarryIDs(desired, prior []model.Item) []model.Item {
-	byKey := make(map[string]model.Item, len(prior))
+func CarryIDs(desired, prior []Item) []Item {
+	byKey := make(map[string]Item, len(prior))
 	for _, p := range prior {
 		byKey[p.Key] = p
 	}
-	out := make([]model.Item, len(desired))
+	out := make([]Item, len(desired))
 	for i, d := range desired {
 		d.ItemID, d.QuestionID = "", ""
 		if p, ok := byKey[d.Key]; ok && p.Type == d.Type {
@@ -47,7 +45,7 @@ func CarryIDs(desired, prior []model.Item) []model.Item {
 }
 
 // Validate checks that items are well formed and reports every problem found.
-func Validate(items []model.Item) error {
+func Validate(items []Item) error {
 	var errs []error
 	seen := make(map[string]bool, len(items))
 	for i, it := range items {
@@ -58,12 +56,12 @@ func Validate(items []model.Item) error {
 			errs = append(errs, fmt.Errorf("%s: duplicate key", where))
 		}
 		seen[it.Key] = true
-		if it.Title == "" && it.Type != model.Section {
+		if it.Title == "" && it.Type != Section {
 			errs = append(errs, fmt.Errorf("%s: title is required", where))
 		}
 
 		switch it.Type {
-		case model.Radio, model.Checkbox, model.Dropdown:
+		case Radio, Checkbox, Dropdown:
 			if len(it.Options) == 0 {
 				errs = append(errs, fmt.Errorf("%s: %s requires at least one option", where, it.Type))
 			}
@@ -76,11 +74,11 @@ func Validate(items []model.Item) error {
 				}
 				opts[o] = true
 			}
-		case model.ShortAnswer, model.Paragraph, model.Section:
+		case ShortAnswer, Paragraph, Section:
 			if len(it.Options) > 0 {
 				errs = append(errs, fmt.Errorf("%s: %s does not take options", where, it.Type))
 			}
-			if it.Type == model.Section && it.Required {
+			if it.Type == Section && it.Required {
 				errs = append(errs, fmt.Errorf("%s: section cannot be required", where))
 			}
 		default:

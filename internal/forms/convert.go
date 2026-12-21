@@ -1,32 +1,28 @@
-// Package formdiff converts between the API and model representations of a
-// form and computes the batchUpdate requests needed to reconcile them.
-package formdiff
+package forms
 
 import (
 	"errors"
 	"fmt"
 
-	"google.golang.org/api/forms/v1"
-
-	"github.com/rin2yh/terraform-provider-googleforms/internal/model"
+	formsapi "google.golang.org/api/forms/v1"
 )
 
 // choiceTypes maps the choice item types to the API's ChoiceQuestion.type.
-var choiceTypes = map[model.ItemType]string{
-	model.Radio:    "RADIO",
-	model.Checkbox: "CHECKBOX",
-	model.Dropdown: "DROP_DOWN",
+var choiceTypes = map[ItemType]string{
+	Radio:    "RADIO",
+	Checkbox: "CHECKBOX",
+	Dropdown: "DROP_DOWN",
 }
 
 // FromAPI converts an API form into the model representation. Item keys are
 // left empty; AssignKeys fills them. Items the model cannot represent are an
 // error rather than being dropped, because dropping them would delete them
 // (and their responses) on the next apply.
-func FromAPI(f *forms.Form) (model.Form, error) {
+func FromAPI(f *formsapi.Form) (Form, error) {
 	if f == nil {
-		return model.Form{}, errors.New("form is nil")
+		return Form{}, errors.New("form is nil")
 	}
-	out := model.Form{
+	out := Form{
 		ID:           f.FormId,
 		RevisionID:   f.RevisionId,
 		ResponderURI: f.ResponderUri,
@@ -54,67 +50,67 @@ func FromAPI(f *forms.Form) (model.Form, error) {
 			if it != nil {
 				id = it.ItemId
 			}
-			return model.Form{}, fmt.Errorf("item %d (id %q): %w", i, id, err)
+			return Form{}, fmt.Errorf("item %d (id %q): %w", i, id, err)
 		}
 		out.Items = append(out.Items, mi)
 	}
 	return out, nil
 }
 
-func itemFromAPI(it *forms.Item) (model.Item, error) {
+func itemFromAPI(it *formsapi.Item) (Item, error) {
 	if it == nil {
-		return model.Item{}, errors.New("item is nil")
+		return Item{}, errors.New("item is nil")
 	}
-	out := model.Item{
+	out := Item{
 		ItemID:      it.ItemId,
 		Title:       it.Title,
 		Description: it.Description,
 	}
 	switch {
 	case it.PageBreakItem != nil:
-		out.Type = model.Section
+		out.Type = Section
 		return out, nil
 	case it.QuestionItem != nil && it.QuestionItem.Question != nil:
 	default:
-		return model.Item{}, errors.New("unsupported item kind (only text, choice and page break items are supported)")
+		return Item{}, errors.New("unsupported item kind (only text, choice and page break items are supported)")
 	}
 	if it.QuestionItem.Image != nil {
-		return model.Item{}, errors.New("question images are not supported")
+		return Item{}, errors.New("question images are not supported")
 	}
 	q := it.QuestionItem.Question
 	if q.Grading != nil {
-		return model.Item{}, errors.New("quiz grading is not supported")
+		return Item{}, errors.New("quiz grading is not supported")
 	}
 	out.QuestionID = q.QuestionId
 	out.Required = q.Required
 	switch {
 	case q.TextQuestion != nil:
-		out.Type = model.ShortAnswer
+		out.Type = ShortAnswer
 		if q.TextQuestion.Paragraph {
-			out.Type = model.Paragraph
+			out.Type = Paragraph
 		}
 	case q.ChoiceQuestion != nil:
 		t, err := choiceTypeFromAPI(q.ChoiceQuestion.Type)
 		if err != nil {
-			return model.Item{}, err
+			return Item{}, err
 		}
 		out.Type = t
 		for _, o := range q.ChoiceQuestion.Options {
 			if o == nil {
-				return model.Item{}, errors.New("choice option is nil")
+				return Item{}, errors.New("choice option is nil")
 			}
 			if o.IsOther || o.GoToAction != "" || o.GoToSectionId != "" || o.Image != nil {
-				return model.Item{}, fmt.Errorf("choice option %q uses unsupported features (other, go-to or image)", o.Value)
+				return Item{}, fmt.Errorf("choice option %q uses unsupported features (other, go-to or image)", o.Value)
 			}
 			out.Options = append(out.Options, o.Value)
 		}
 	default:
-		return model.Item{}, errors.New("unsupported question kind (only text and choice questions are supported)")
+		return Item{}, errors.New("unsupported question kind (only text and choice questions are supported)")
 	}
 	return out, nil
 }
 
-func choiceTypeFromAPI(s string) (model.ItemType, error) {
+func choiceTypeFromAPI(s string) (ItemType, error) {
 	for t, v := range choiceTypes {
 		if v == s {
 			return t, nil
@@ -125,34 +121,34 @@ func choiceTypeFromAPI(s string) (model.ItemType, error) {
 
 // ToAPIItem converts a model item into an API item. Zero-valued booleans that
 // carry meaning are listed in ForceSendFields so they survive omitempty.
-func ToAPIItem(it model.Item) *forms.Item {
-	out := &forms.Item{
+func ToAPIItem(it Item) *formsapi.Item {
+	out := &formsapi.Item{
 		ItemId:      it.ItemID,
 		Title:       it.Title,
 		Description: it.Description,
 	}
-	if it.Type == model.Section {
-		out.PageBreakItem = &forms.PageBreakItem{}
+	if it.Type == Section {
+		out.PageBreakItem = &formsapi.PageBreakItem{}
 		return out
 	}
-	q := &forms.Question{
+	q := &formsapi.Question{
 		QuestionId:      it.QuestionID,
 		Required:        it.Required,
 		ForceSendFields: []string{"Required"},
 	}
 	switch it.Type {
-	case model.ShortAnswer, model.Paragraph:
-		q.TextQuestion = &forms.TextQuestion{
-			Paragraph:       it.Type == model.Paragraph,
+	case ShortAnswer, Paragraph:
+		q.TextQuestion = &formsapi.TextQuestion{
+			Paragraph:       it.Type == Paragraph,
 			ForceSendFields: []string{"Paragraph"},
 		}
-	case model.Radio, model.Checkbox, model.Dropdown:
-		cq := &forms.ChoiceQuestion{Type: choiceTypes[it.Type]}
+	case Radio, Checkbox, Dropdown:
+		cq := &formsapi.ChoiceQuestion{Type: choiceTypes[it.Type]}
 		for _, v := range it.Options {
-			cq.Options = append(cq.Options, &forms.Option{Value: v})
+			cq.Options = append(cq.Options, &formsapi.Option{Value: v})
 		}
 		q.ChoiceQuestion = cq
 	}
-	out.QuestionItem = &forms.QuestionItem{Question: q}
+	out.QuestionItem = &formsapi.QuestionItem{Question: q}
 	return out
 }
