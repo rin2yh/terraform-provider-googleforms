@@ -38,14 +38,14 @@
 
 1. 「Required reviewers」に承認する人を入れる。「Prevent self-review」も付けておくと、push した本人だけでは通せない
 2. 「Deployment branches and tags」を「Selected branches and tags」にし、`main` だけを許す。これで PR のブランチからはこの環境の Secret に届かない
-3. 「Environment secrets」に `GOOGLEFORMS_CREDENTIALS` を足す。値は資格情報 JSON の中身をそのまま貼る（下の「資格情報」）
+3. 「Environment secrets」に `GOOGLEFORMS_CREDENTIALS` を足す。値の作り方は下の「資格情報」
 
 ### `plan`（PR の plan 用）
 
 1. 保護規則は付けない（PR のたびに承認を求めないため）
 2. 「Environment secrets」に `GOOGLEFORMS_CREDENTIALS` を足す
 
-PR のワークフローは PR のブランチ側のファイルで動く。リポジトリに書き込める人なら、ワークフローを書き換えて `plan` 環境の Secret を読み出せる。`plan` には `production` と別のトークンを入れておくと、漏れたときに `plan` の分だけ取り消せる（同じ OAuth クライアント・同じアカウントで作り直したトークンなら、同じフォームに届く）。
+PR のワークフローは PR のブランチ側のファイルで動く。リポジトリに書き込める人なら、ワークフローを書き換えて `plan` 環境の Secret を読み出せる。`plan` には `production` と別のトークンを入れておくと、漏れたときに `plan` の分だけ取り消せる（同じ OAuth クライアント・同じアカウントで作ったトークンを使う）。
 
 Secret は環境変数 `GOOGLEFORMS_CREDENTIALS` として provider に渡すだけで、ファイルには書き出さない。provider は `credentials` が空のとき、この環境変数（JSON の中身かファイルのパス）を読む。`.tf` の provider ブロックには `credentials` を書かない。
 
@@ -57,26 +57,25 @@ provider "googleforms" {}
 
 ### 手元と CI で同じ OAuth クライアントのトークンを使う
 
-既定のスコープ `drive.file` で触れるのは、同じ OAuth クライアントで作ったファイルだけ。`drive.file` の許可は OAuth クライアントごとに付くので、ほかのクライアントのトークンからは、そのフォームが Drive 上で 404 に見える。
+既定のスコープ `drive.file` で触れるのは、作ったときと同じアプリから扱うファイルに限られる。別の OAuth クライアントのトークンからは、そのフォームが Drive 上で 404 に見えることがある。手元で作ったフォームを CI で更新・削除する（またはその逆）なら、手元の資格情報と CI の Secret は同じ OAuth クライアントから作る。
 
-手元で作ったフォームを CI で更新・削除する（またはその逆）なら、手元の ADC と CI の Secret は同じ OAuth クライアントから作る。gcloud 既定のクライアントで作った ADC と、自前のクライアントで作ったトークンを混ぜると、片方で作ったフォームの改名・移動・削除がもう片方で失敗する。
+### Secret を作る
 
-自前の OAuth クライアント（デスクトップ アプリ）で ADC を作り、そのファイルを Secret に入れるのが手早い。クライアントの作り方は [README の「`drive` を足すとき」](../../README.md#drive-を足すとき) と同じ。
-
-```sh
-gcloud auth application-default login \
-  --client-id-file=/path/to/client_secret.json \
-  --scopes=https://www.googleapis.com/auth/drive.file,https://www.googleapis.com/auth/cloud-platform
-```
-
-作られた `~/.config/gcloud/application_default_credentials.json`（`type` が `authorized_user`）の中身を、Secret の値として貼る。`gh` を使うなら次のとおり。
+OAuth 同意画面を個人モードで作ったプロジェクトで、「デスクトップ アプリ」の OAuth クライアントを作り、その JSON を `googleforms-login` に渡す。標準出力に出る資格情報 JSON（`type` が `authorized_user`）を、そのまま `gh secret set` にパイプで渡す。ファイルには残さない。
 
 ```sh
-gh secret set GOOGLEFORMS_CREDENTIALS --env production \
-  < ~/.config/gcloud/application_default_credentials.json
+googleforms-login --client-secret-file=/path/to/client_secret.json \
+  | gh secret set GOOGLEFORMS_CREDENTIALS --env production
 ```
 
-OAuth 同意画面が「テスト」のままだと、リフレッシュトークンは 7 日で切れる。CI で使い続けるなら同意画面を「本番」にするか、Workspace ならサービスアカウントのドメイン全体の委任（[README の「Workspace」](../../README.md#workspace共有ドライブで実運用)）に切り替える。サービスアカウントでも、手元と CI で同じサービスアカウントを使う。
+`plan` 環境の Secret は、同じコマンドをもう一度実行して別のトークンを作り、`--env plan` で入れる。
+
+```sh
+googleforms-login --client-secret-file=/path/to/client_secret.json \
+  | gh secret set GOOGLEFORMS_CREDENTIALS --env plan
+```
+
+OAuth クライアントの作り方と `googleforms-login` の入れ方は、[README の「認証」](../../README.md#認証) を見る。
 
 ### 秘密の値を置かない
 
