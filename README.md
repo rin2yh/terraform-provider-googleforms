@@ -32,10 +32,10 @@ resource "googleforms_form" "survey" {
 
 ## ビルドとインストール
 
-Go が要る（バージョンは [go.mod](go.mod) を見る）。Terraform は [mise](https://mise.jdx.dev/) で入れる。版は [mise.toml](mise.toml) で固定している。
+Go が要る（バージョンは [go.mod](go.mod) を見る）。Terraform と golangci-lint は [mise](https://mise.jdx.dev/) で入れる。版は [mise.toml](mise.toml) で固定している。
 
 ```sh
-mise install   # mise.toml の版の terraform を入れる
+mise install   # mise.toml の版の terraform と golangci-lint を入れる
 make install   # go install と同じ
 ```
 
@@ -272,12 +272,14 @@ terraform state show googleforms_form.survey   # item_id を確かめて config 
 ```sh
 make build   # ./terraform-provider-googleforms を作る
 make test    # go test ./...
-make lint    # golangci-lint run（v2 を想定）
+make lint    # golangci-lint run
 make fmt     # golangci-lint fmt
 ```
 
-`golangci-lint` は PATH にあるものを使う。別の場所のものを使うときは変数で上書きする。
+`make lint` と `make fmt` は、`mise install` で入れた版（mise.toml で固定）の `golangci-lint` を使う。mise が無いか未導入なら PATH にあるものを使う。別のものを使うときは変数で上書きする。
 
 ```sh
-make lint GOLANGCI_LINT=~/go/bin/golangci-lint
+mise install
+make lint
+make lint GOLANGCI_LINT=/path/to/golangci-lint   # 別のものを使うとき
 ```
