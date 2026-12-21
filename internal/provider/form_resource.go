@@ -33,8 +33,9 @@ var (
 
 // driveScopeHint is shown when Drive cannot see a form's file. It holds
 // whether or not the drive scope is already set.
-const driveScopeHint = "Drive からフォームのファイルが見えない。drive.file では他所で作ったファイルを扱えない。" +
-	"scopes に https://www.googleapis.com/auth/drive が無ければ足す。" +
+const driveScopeHint = "Drive からフォームのファイルが見えない。既定の drive.file では、このプロバイダが作ったファイルにしか触れない。" +
+	"既存のフォームの import、手で作った既存フォルダへの配置、共有ドライブには、" +
+	"scopes に https://www.googleapis.com/auth/drive を足す。" +
 	"あれば、資格情報の利用者がファイルに触れる権限（共有ドライブならコンテンツ管理者など）を持つか確かめる。"
 
 type formResource struct {

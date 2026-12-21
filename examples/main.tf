@@ -7,18 +7,18 @@ terraform {
 }
 
 provider "googleforms" {
-  # 省略すると Application Default Credentials（ADC）を使う。
+  # 省略すると環境変数 GOOGLEFORMS_CREDENTIALS（同じくパスか JSON 本文）を読み、
+  # それも空なら Application Default Credentials（ADC）を使う。
   # credentials = "/path/to/service-account.json" # 資格情報 JSON（SA 鍵など）のパスか JSON 本文
 
   # Workspace でドメイン全体の委任を使うとき、なりすます利用者。SA 鍵が要る。
   # impersonate_user = "forms-bot@example.com"
 
-  # 既定は forms.body と drive.file（同じ OAuth クライアント・資格情報で作ったファイルだけに触れる）。
-  # 共有ドライブで運用する（folder_id で共有ドライブや既存フォルダへ移す）とき、
-  # 手で作ったフォームを import するとき、作成時と別の資格情報で扱うときは drive を足す。
+  # 既定は drive.file だけ（このプロバイダが同じ OAuth クライアント・資格情報で作ったファイルだけに触れる）。
+  # 既存のフォームを import するとき、手で作った既存フォルダへ folder_id で置くとき、
+  # 共有ドライブで運用するとき、作成時と別の資格情報で扱うときは drive にする。
   # drive は制限付きスコープ。
   # scopes = [
-  #   "https://www.googleapis.com/auth/forms.body",
   #   "https://www.googleapis.com/auth/drive",
   # ]
 }
