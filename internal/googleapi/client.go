@@ -62,14 +62,27 @@ type client struct {
 
 var _ Client = (*client)(nil)
 
-// New builds a Client from cfg.
+// New builds a Client from cfg. The returned client outlives ctx: ctx is used
+// only while building it, and its cancellation does not reach later API calls.
 func New(ctx context.Context, cfg Config) (Client, error) {
+	return newFromConfig(ctx, cfg)
+}
+
+// newFromConfig builds a client from cfg. extra options are added after the
+// authentication options, so tests can point the client at a fake server.
+func newFromConfig(ctx context.Context, cfg Config, extra ...option.ClientOption) (*client, error) {
+	// The token source and the HTTP clients keep the context they are built
+	// with and use it for every later token request. Terraform cancels the
+	// ConfigureProvider context as soon as that call returns, so detach from
+	// its cancellation (its values are kept).
+	ctx = context.WithoutCancel(ctx)
 	scopes := resolveScopes(cfg.Scopes)
 	ts, credJSON, err := tokenSource(ctx, cfg.Credentials, cfg.ImpersonateUser, scopes)
 	if err != nil {
 		return nil, err
 	}
-	return newClient(ctx, scopes, authOptions(ts, quotaProjectID(credJSON))...)
+	opts := append(authOptions(ts, quotaProjectID(credJSON)), extra...)
+	return newClient(ctx, scopes, opts...)
 }
 
 func newClient(ctx context.Context, scopes []string, opts ...option.ClientOption) (*client, error) {
