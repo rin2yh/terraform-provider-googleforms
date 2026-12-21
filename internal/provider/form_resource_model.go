@@ -7,8 +7,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
-	"github.com/rin2yh/terraform-provider-googleforms/internal/googleapi"
-	"github.com/rin2yh/terraform-provider-googleforms/internal/model"
+	"github.com/rin2yh/terraform-provider-googleforms/internal/drive"
+	"github.com/rin2yh/terraform-provider-googleforms/internal/forms"
 )
 
 // emailDoNotCollect is the default email_collection_type.
@@ -72,10 +72,10 @@ func (m formResourceModel) itemModels(ctx context.Context) ([]formItemModel, dia
 	return items, diags
 }
 
-// toModel converts the Terraform data into a model.Form. Unknown values
+// toModel converts the Terraform data into a forms.Form. Unknown values
 // become zero values.
-func (m formResourceModel) toModel(ctx context.Context) (model.Form, diag.Diagnostics) {
-	f := model.Form{
+func (m formResourceModel) toModel(ctx context.Context) (forms.Form, diag.Diagnostics) {
+	f := forms.Form{
 		ID:                  m.ID.ValueString(),
 		Title:               m.Title.ValueString(),
 		Description:         m.Description.ValueString(),
@@ -87,25 +87,25 @@ func (m formResourceModel) toModel(ctx context.Context) (model.Form, diag.Diagno
 	}
 	items, diags := m.itemModels(ctx)
 	if diags.HasError() {
-		return model.Form{}, diags
+		return forms.Form{}, diags
 	}
 	for _, it := range items {
 		mi, d := it.toModel(ctx)
 		diags.Append(d...)
 		if d.HasError() {
-			return model.Form{}, diags
+			return forms.Form{}, diags
 		}
 		f.Items = append(f.Items, mi)
 	}
 	return f, diags
 }
 
-func (it formItemModel) toModel(ctx context.Context) (model.Item, diag.Diagnostics) {
-	out := model.Item{
+func (it formItemModel) toModel(ctx context.Context) (forms.Item, diag.Diagnostics) {
+	out := forms.Item{
 		Key:         it.Key.ValueString(),
 		ItemID:      it.ItemID.ValueString(),
 		QuestionID:  it.QuestionID.ValueString(),
-		Type:        model.ItemType(it.Type.ValueString()),
+		Type:        forms.ItemType(it.Type.ValueString()),
 		Title:       it.Title.ValueString(),
 		Description: it.Description.ValueString(),
 		Required:    it.Required.ValueBool(),
@@ -124,7 +124,7 @@ func (it formItemModel) toModel(ctx context.Context) (model.Item, diag.Diagnosti
 //
 // Legacy forms have no accepting-responses flag in the API, so m keeps its
 // current accepting_responses for them.
-func (m *formResourceModel) setFromModel(ctx context.Context, f model.Form, loc googleapi.FileLocation, prior []formItemModel) diag.Diagnostics {
+func (m *formResourceModel) setFromModel(ctx context.Context, f forms.Form, loc drive.FileLocation, prior []formItemModel) diag.Diagnostics {
 	m.ID = types.StringValue(f.ID)
 	m.Title = types.StringValue(f.Title)
 	m.DocumentTitle = types.StringValue(f.DocumentTitle)
@@ -154,7 +154,7 @@ func (m *formResourceModel) setFromModel(ctx context.Context, f model.Form, loc 
 
 // itemsToList converts model items into the items list. See setFromModel for
 // prior.
-func itemsToList(ctx context.Context, items []model.Item, prior []formItemModel) (types.List, diag.Diagnostics) {
+func itemsToList(ctx context.Context, items []forms.Item, prior []formItemModel) (types.List, diag.Diagnostics) {
 	emptyOpts := make(map[string]bool, len(prior))
 	for _, p := range prior {
 		if !p.Options.IsNull() && !p.Options.IsUnknown() {

@@ -1,4 +1,6 @@
-package googleapi
+// Package auth resolves the provider's credentials and OAuth scopes into the
+// options that authenticate the Google API clients.
+package auth
 
 import (
 	"context"
@@ -14,6 +16,57 @@ import (
 	"golang.org/x/oauth2/jwt"
 	"google.golang.org/api/option"
 )
+
+// Config holds the authentication settings of the provider.
+type Config struct {
+	// Credentials is a path to a credentials file or the JSON content itself.
+	Credentials     string
+	ImpersonateUser string
+	Scopes          []string
+}
+
+// OAuth scopes used by the provider.
+const (
+	ScopeFormsBody = "https://www.googleapis.com/auth/forms.body"
+	ScopeDriveFile = "https://www.googleapis.com/auth/drive.file"
+	ScopeDrive     = "https://www.googleapis.com/auth/drive"
+)
+
+// DefaultScopes are requested when the provider configuration sets no scopes.
+// They follow least privilege: drive.file only reaches files the provider
+// created. Do not modify it; callers that need to change the list must copy it
+// first.
+var DefaultScopes = []string{ScopeFormsBody, ScopeDriveFile}
+
+// Credentials is the resolved authentication for the Google API clients.
+type Credentials struct {
+	// Scopes are the OAuth scopes the token source requests.
+	Scopes      []string
+	TokenSource oauth2.TokenSource
+	// QuotaProject is the quota_project_id of the credential file, or "".
+	QuotaProject string
+}
+
+// Resolve resolves cfg into Credentials. The token source outlives ctx: ctx
+// is used only while resolving, and its cancellation does not reach later
+// token requests. Terraform cancels the ConfigureProvider context as soon as
+// that call returns, while the token source keeps the context it is built
+// with for every later token request.
+func Resolve(ctx context.Context, cfg Config) (*Credentials, error) {
+	ctx = context.WithoutCancel(ctx)
+	scopes := resolveScopes(cfg.Scopes)
+	ts, credJSON, err := tokenSource(ctx, cfg.Credentials, cfg.ImpersonateUser, scopes)
+	if err != nil {
+		return nil, err
+	}
+	return &Credentials{Scopes: scopes, TokenSource: ts, QuotaProject: quotaProjectID(credJSON)}, nil
+}
+
+// ClientOptions returns the options that authenticate a Google API client
+// with c.
+func (c *Credentials) ClientOptions() []option.ClientOption {
+	return authOptions(c.TokenSource, c.QuotaProject)
+}
 
 // allowedCredentialTypes are the credential JSON types accepted from the
 // provider configuration. Other types are rejected before they reach the

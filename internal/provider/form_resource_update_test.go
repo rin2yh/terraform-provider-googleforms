@@ -19,21 +19,22 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
-	"google.golang.org/api/forms/v1"
+	formsapi "google.golang.org/api/forms/v1"
 	gapi "google.golang.org/api/googleapi"
 
-	"github.com/rin2yh/terraform-provider-googleforms/internal/googleapi"
+	"github.com/rin2yh/terraform-provider-googleforms/internal/drive"
+	"github.com/rin2yh/terraform-provider-googleforms/internal/forms"
 )
 
-// fakeFormsAPI is an in-memory googleapi.Client holding one form. It applies
+// fakeFormsAPI is an in-memory Forms and Drive API holding one form. It applies
 // batchUpdate requests to the form and records every call.
 type fakeFormsAPI struct {
-	form     *forms.Form
-	loc      googleapi.FileLocation
+	form     *formsapi.Form
+	loc      drive.FileLocation
 	revision int
 	nextID   int
 	calls    []string
-	batches  []*forms.BatchUpdateFormRequest
+	batches  []*formsapi.BatchUpdateFormRequest
 	// editBeforeBatch simulates someone editing the form between GetForm and
 	// BatchUpdate.
 	editBeforeBatch bool
@@ -45,11 +46,14 @@ type fakeFormsAPI struct {
 	publishErr error
 }
 
-var _ googleapi.Client = (*fakeFormsAPI)(nil)
+var (
+	_ forms.API = (*fakeFormsAPI)(nil)
+	_ drive.API = (*fakeFormsAPI)(nil)
+)
 
 func (f *fakeFormsAPI) revisionID() string { return fmt.Sprintf("rev-%d", f.revision) }
 
-func (f *fakeFormsAPI) GetForm(_ context.Context, formID string) (*forms.Form, error) {
+func (f *fakeFormsAPI) GetForm(_ context.Context, formID string) (*formsapi.Form, error) {
 	f.calls = append(f.calls, "GetForm")
 	if formID != f.form.FormId {
 		return nil, fmt.Errorf("unexpected form %q", formID)
@@ -58,7 +62,7 @@ func (f *fakeFormsAPI) GetForm(_ context.Context, formID string) (*forms.Form, e
 	if err != nil {
 		return nil, err
 	}
-	var out forms.Form
+	var out formsapi.Form
 	if err := json.Unmarshal(b, &out); err != nil {
 		return nil, err
 	}
@@ -66,15 +70,15 @@ func (f *fakeFormsAPI) GetForm(_ context.Context, formID string) (*forms.Form, e
 	return &out, nil
 }
 
-func (f *fakeFormsAPI) CreateForm(context.Context, string, string) (*forms.Form, error) {
+func (f *fakeFormsAPI) CreateForm(context.Context, string, string) (*formsapi.Form, error) {
 	return nil, errors.New("CreateForm must not be called")
 }
 
-func (f *fakeFormsAPI) TrashForm(context.Context, string) error {
-	return errors.New("TrashForm must not be called")
+func (f *fakeFormsAPI) TrashFile(context.Context, string) error {
+	return errors.New("TrashFile must not be called")
 }
 
-func (f *fakeFormsAPI) BatchUpdate(_ context.Context, _ string, req *forms.BatchUpdateFormRequest) (*forms.BatchUpdateFormResponse, error) {
+func (f *fakeFormsAPI) BatchUpdate(_ context.Context, _ string, req *formsapi.BatchUpdateFormRequest) (*formsapi.BatchUpdateFormResponse, error) {
 	f.calls = append(f.calls, "BatchUpdate")
 	f.batches = append(f.batches, req)
 	if f.editBeforeBatch {
@@ -89,10 +93,10 @@ func (f *fakeFormsAPI) BatchUpdate(_ context.Context, _ string, req *forms.Batch
 		}
 	}
 	f.revision++
-	return &forms.BatchUpdateFormResponse{}, nil
+	return &formsapi.BatchUpdateFormResponse{}, nil
 }
 
-func (f *fakeFormsAPI) apply(r *forms.Request) error {
+func (f *fakeFormsAPI) apply(r *formsapi.Request) error {
 	items := f.form.Items
 	switch {
 	case r.UpdateFormInfo != nil:
@@ -105,7 +109,7 @@ func (f *fakeFormsAPI) apply(r *forms.Request) error {
 			}
 		}
 	case r.UpdateSettings != nil:
-		f.form.Settings = &forms.FormSettings{EmailCollectionType: r.UpdateSettings.Settings.EmailCollectionType}
+		f.form.Settings = &formsapi.FormSettings{EmailCollectionType: r.UpdateSettings.Settings.EmailCollectionType}
 	case r.DeleteItem != nil:
 		i := int(r.DeleteItem.Location.Index)
 		f.form.Items = slices.Delete(items, i, i+1)
@@ -116,7 +120,7 @@ func (f *fakeFormsAPI) apply(r *forms.Request) error {
 		if it.QuestionItem != nil {
 			q := *it.QuestionItem.Question
 			q.QuestionId = fmt.Sprintf("new-q-%d", f.nextID)
-			it.QuestionItem = &forms.QuestionItem{Question: &q}
+			it.QuestionItem = &formsapi.QuestionItem{Question: &q}
 		}
 		f.form.Items = slices.Insert(items, int(r.CreateItem.Location.Index), &it)
 	case r.MoveItem != nil:
@@ -141,16 +145,16 @@ func (f *fakeFormsAPI) SetPublishSettings(_ context.Context, _ string, published
 	if f.publishErr != nil {
 		return f.publishErr
 	}
-	f.form.PublishSettings = &forms.PublishSettings{PublishState: &forms.PublishState{
+	f.form.PublishSettings = &formsapi.PublishSettings{PublishState: &formsapi.PublishState{
 		IsPublished: published, IsAcceptingResponses: accepting,
 	}}
 	return nil
 }
 
-func (f *fakeFormsAPI) GetFileLocation(context.Context, string) (googleapi.FileLocation, error) {
+func (f *fakeFormsAPI) GetFileLocation(context.Context, string) (drive.FileLocation, error) {
 	f.calls = append(f.calls, "GetFileLocation")
 	if f.locErr != nil {
-		return googleapi.FileLocation{}, f.locErr
+		return drive.FileLocation{}, f.locErr
 	}
 	return f.loc, nil
 }
@@ -258,27 +262,27 @@ func items(t *testing.T, m formResourceModel) []formItemModel {
 }
 
 // remoteForm is the API form that matches baseState.
-func remoteForm() *forms.Form {
-	text := func(id string) *forms.QuestionItem {
-		return &forms.QuestionItem{Question: &forms.Question{QuestionId: id, TextQuestion: &forms.TextQuestion{}}}
+func remoteForm() *formsapi.Form {
+	text := func(id string) *formsapi.QuestionItem {
+		return &formsapi.QuestionItem{Question: &formsapi.Question{QuestionId: id, TextQuestion: &formsapi.TextQuestion{}}}
 	}
-	return &forms.Form{
+	return &formsapi.Form{
 		FormId:       "form-1",
 		ResponderUri: "https://example.com/r",
-		Info:         &forms.Info{Title: "T", DocumentTitle: "doc"},
-		Settings:     &forms.FormSettings{EmailCollectionType: emailDoNotCollect},
-		PublishSettings: &forms.PublishSettings{PublishState: &forms.PublishState{
+		Info:         &formsapi.Info{Title: "T", DocumentTitle: "doc"},
+		Settings:     &formsapi.FormSettings{EmailCollectionType: emailDoNotCollect},
+		PublishSettings: &formsapi.PublishSettings{PublishState: &formsapi.PublishState{
 			IsPublished: true, IsAcceptingResponses: true,
 		}},
-		Items: []*forms.Item{
+		Items: []*formsapi.Item{
 			{ItemId: "item-a", Title: "A", QuestionItem: text("q-a")},
-			{ItemId: "item-b", Title: "B", QuestionItem: &forms.QuestionItem{Question: &forms.Question{
+			{ItemId: "item-b", Title: "B", QuestionItem: &formsapi.QuestionItem{Question: &formsapi.Question{
 				QuestionId: "q-b",
-				ChoiceQuestion: &forms.ChoiceQuestion{Type: "RADIO", Options: []*forms.Option{
+				ChoiceQuestion: &formsapi.ChoiceQuestion{Type: "RADIO", Options: []*formsapi.Option{
 					{Value: "x"}, {Value: "y"},
 				}},
 			}}},
-			{ItemId: "item-s", Title: "S", PageBreakItem: &forms.PageBreakItem{}},
+			{ItemId: "item-s", Title: "S", PageBreakItem: &formsapi.PageBreakItem{}},
 		},
 	}
 }
@@ -295,7 +299,7 @@ func runUpdate(t *testing.T, api *fakeFormsAPI, state, plan formResourceModel) (
 	t.Helper()
 	ctx := context.Background()
 	s := resourceSchema(t)
-	r := &formResource{client: api}
+	r := &formResource{forms: api, drive: api}
 	req := resource.UpdateRequest{State: toState(t, s, &state), Plan: toPlan(t, s, &plan)}
 	resp := resource.UpdateResponse{State: tfsdk.State{Schema: s, Raw: req.Plan.Raw}}
 	r.Update(ctx, req, &resp)
@@ -309,7 +313,7 @@ func runUpdate(t *testing.T, api *fakeFormsAPI, state, plan formResourceModel) (
 }
 
 func TestUpdateAppliesChanges(t *testing.T) {
-	api := &fakeFormsAPI{form: remoteForm(), loc: googleapi.FileLocation{ParentID: "folder-1"}, revision: 7}
+	api := &fakeFormsAPI{form: remoteForm(), loc: drive.FileLocation{ParentID: "folder-1"}, revision: 7}
 	state := baseState(t)
 	plan := tfForm(t, "T2", "folder-2", true, false,
 		tfItem("b", "radio", "B", "item-b", "q-b", "x", "y", "z"),
@@ -371,7 +375,7 @@ func TestUpdateAppliesChanges(t *testing.T) {
 }
 
 func TestUpdateNoChanges(t *testing.T) {
-	api := &fakeFormsAPI{form: remoteForm(), loc: googleapi.FileLocation{ParentID: "folder-1"}}
+	api := &fakeFormsAPI{form: remoteForm(), loc: drive.FileLocation{ParentID: "folder-1"}}
 	state := baseState(t)
 	got, resp := runUpdate(t, api, state, state)
 	if resp.Diagnostics.HasError() {
@@ -391,7 +395,7 @@ func TestUpdateRemoteDrift(t *testing.T) {
 	remote := remoteForm()
 	remote.Items[0], remote.Items[1] = remote.Items[1], remote.Items[0]
 	remote.Items[2].Title = "edited"
-	api := &fakeFormsAPI{form: remote, loc: googleapi.FileLocation{ParentID: "folder-1"}}
+	api := &fakeFormsAPI{form: remote, loc: drive.FileLocation{ParentID: "folder-1"}}
 	state := baseState(t)
 	got, resp := runUpdate(t, api, state, state)
 	if resp.Diagnostics.HasError() {
@@ -410,7 +414,7 @@ func TestUpdateRemoteDrift(t *testing.T) {
 }
 
 func TestUpdateRevisionConflict(t *testing.T) {
-	api := &fakeFormsAPI{form: remoteForm(), loc: googleapi.FileLocation{ParentID: "folder-1"}, editBeforeBatch: true}
+	api := &fakeFormsAPI{form: remoteForm(), loc: drive.FileLocation{ParentID: "folder-1"}, editBeforeBatch: true}
 	state := baseState(t)
 	plan := baseState(t)
 	plan.Title = types.StringValue("T2")
@@ -427,7 +431,7 @@ func TestUpdateRevisionConflict(t *testing.T) {
 }
 
 func TestUpdateFolderUnchanged(t *testing.T) {
-	api := &fakeFormsAPI{form: remoteForm(), loc: googleapi.FileLocation{ParentID: "folder-1"}}
+	api := &fakeFormsAPI{form: remoteForm(), loc: drive.FileLocation{ParentID: "folder-1"}}
 	state := baseState(t)
 	plan := baseState(t)
 	plan.Published, plan.AcceptingResponses = types.BoolValue(false), types.BoolValue(false)
@@ -449,7 +453,7 @@ func TestUpdateFolderUnchanged(t *testing.T) {
 func TestUpdateFolderUnchangedWithoutDriveAccess(t *testing.T) {
 	api := &fakeFormsAPI{
 		form:   remoteForm(),
-		loc:    googleapi.FileLocation{ParentID: "folder-1"},
+		loc:    drive.FileLocation{ParentID: "folder-1"},
 		locErr: &gapi.Error{Code: http.StatusNotFound, Message: "File not found"},
 	}
 	state := baseState(t)
@@ -490,7 +494,7 @@ func TestUpdatePartialFailureKeepsNewIDs(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			api := &fakeFormsAPI{form: remoteForm(), loc: googleapi.FileLocation{ParentID: "folder-1"}}
+			api := &fakeFormsAPI{form: remoteForm(), loc: drive.FileLocation{ParentID: "folder-1"}}
 			state := baseState(t)
 			stateItems := items(t, state)
 			newItem := unknownIDs(tfItem("n", "paragraph", "N", "", ""))
@@ -499,7 +503,7 @@ func TestUpdatePartialFailureKeepsNewIDs(t *testing.T) {
 
 			ctx := context.Background()
 			s := resourceSchema(t)
-			r := &formResource{client: api}
+			r := &formResource{forms: api, drive: api}
 			req := resource.UpdateRequest{State: toState(t, s, &state), Plan: toPlan(t, s, &plan)}
 			resp := resource.UpdateResponse{State: tfsdk.State{Schema: s, Raw: req.Plan.Raw}}
 			r.Update(ctx, req, &resp)
@@ -529,7 +533,7 @@ func TestUpdatePartialFailureKeepsNewIDs(t *testing.T) {
 }
 
 func TestUpdateDocumentTitle(t *testing.T) {
-	api := &fakeFormsAPI{form: remoteForm(), loc: googleapi.FileLocation{ParentID: "folder-1"}}
+	api := &fakeFormsAPI{form: remoteForm(), loc: drive.FileLocation{ParentID: "folder-1"}}
 	state := baseState(t)
 	// Change the title and the items with the document title, so the rename
 	// must not break batchUpdate's revision check.
@@ -565,7 +569,7 @@ func TestUpdateDocumentTitleUnchanged(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			api := &fakeFormsAPI{form: remoteForm(), loc: googleapi.FileLocation{ParentID: "folder-1"}}
+			api := &fakeFormsAPI{form: remoteForm(), loc: drive.FileLocation{ParentID: "folder-1"}}
 			state := baseState(t)
 			plan := baseState(t)
 			plan.Title = types.StringValue("T2")
@@ -596,7 +600,7 @@ func TestUpdateLegacyPublish(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			remote := remoteForm()
 			remote.PublishSettings = nil
-			api := &fakeFormsAPI{form: remote, loc: googleapi.FileLocation{ParentID: "folder-1"}}
+			api := &fakeFormsAPI{form: remote, loc: drive.FileLocation{ParentID: "folder-1"}}
 			state := baseState(t)
 			plan := baseState(t)
 			plan.AcceptingResponses = types.BoolValue(tt.accepting)

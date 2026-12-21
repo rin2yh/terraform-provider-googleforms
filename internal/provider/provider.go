@@ -14,15 +14,15 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
-	"github.com/rin2yh/terraform-provider-googleforms/internal/googleapi"
+	"github.com/rin2yh/terraform-provider-googleforms/internal/auth"
 )
 
 var _ provider.Provider = (*googleFormsProvider)(nil)
 
 type googleFormsProvider struct {
 	version string
-	// newClient builds the API client. Tests replace it to avoid real auth.
-	newClient func(ctx context.Context, cfg googleapi.Config) (googleapi.Client, error)
+	// newClients builds the API clients. Tests replace it to avoid real auth.
+	newClients func(ctx context.Context, cfg auth.Config) (*clients, error)
 }
 
 type providerModel struct {
@@ -34,7 +34,7 @@ type providerModel struct {
 // New returns a constructor for the provider.
 func New(version string) func() provider.Provider {
 	return func() provider.Provider {
-		return &googleFormsProvider{version: version, newClient: googleapi.New}
+		return &googleFormsProvider{version: version, newClients: newClients}
 	}
 }
 
@@ -66,8 +66,8 @@ func (p *googleFormsProvider) Schema(_ context.Context, _ provider.SchemaRequest
 			},
 			"scopes": schema.ListAttribute{
 				Description: "OAuth scopes to request. Defaults to " +
-					"[\"" + googleapi.ScopeFormsBody + "\", \"" + googleapi.ScopeDriveFile + "\"]. " +
-					"Add \"" + googleapi.ScopeDrive + "\" to move forms into shared drives or existing folders, " +
+					"[\"" + auth.ScopeFormsBody + "\", \"" + auth.ScopeDriveFile + "\"]. " +
+					"Add \"" + auth.ScopeDrive + "\" to move forms into shared drives or existing folders, " +
 					"or to import forms created by hand.",
 				Optional:    true,
 				ElementType: types.StringType,
@@ -103,7 +103,7 @@ func (p *googleFormsProvider) Configure(ctx context.Context, req provider.Config
 		return
 	}
 
-	cfg := googleapi.Config{
+	cfg := auth.Config{
 		Credentials:     data.Credentials.ValueString(),
 		ImpersonateUser: data.ImpersonateUser.ValueString(),
 	}
@@ -114,13 +114,13 @@ func (p *googleFormsProvider) Configure(ctx context.Context, req provider.Config
 		}
 	}
 
-	client, err := p.newClient(ctx, cfg)
+	c, err := p.newClients(ctx, cfg)
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to configure the Google API client", err.Error())
 		return
 	}
-	resp.ResourceData = client
-	resp.DataSourceData = client
+	resp.ResourceData = c
+	resp.DataSourceData = c
 }
 
 func (p *googleFormsProvider) Resources(_ context.Context) []func() resource.Resource {

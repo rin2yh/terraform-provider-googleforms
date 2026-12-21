@@ -15,18 +15,18 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
-	"google.golang.org/api/forms/v1"
+	formsapi "google.golang.org/api/forms/v1"
 	gapi "google.golang.org/api/googleapi"
 
-	"github.com/rin2yh/terraform-provider-googleforms/internal/googleapi"
-	"github.com/rin2yh/terraform-provider-googleforms/internal/model"
+	"github.com/rin2yh/terraform-provider-googleforms/internal/drive"
+	"github.com/rin2yh/terraform-provider-googleforms/internal/forms"
 )
 
-// fakeFormsClient is an in-memory googleapi.Client. It understands the
+// fakeFormsClient is an in-memory Forms and Drive API. It understands the
 // batchUpdate requests that Create sends.
 type fakeFormsClient struct {
-	forms   map[string]*forms.Form
-	locs    map[string]googleapi.FileLocation
+	forms   map[string]*formsapi.Form
+	locs    map[string]drive.FileLocation
 	nextID  int
 	calls   []string
 	legacy  bool // create forms without publish settings
@@ -38,10 +38,19 @@ type fakeFormsClient struct {
 	renameErr  error
 }
 
-var _ googleapi.Client = (*fakeFormsClient)(nil)
+var (
+	_ forms.API = (*fakeFormsClient)(nil)
+	_ drive.API = (*fakeFormsClient)(nil)
+)
+
+// fakeAPI is a fake that serves both the Forms and the Drive API.
+type fakeAPI interface {
+	forms.API
+	drive.API
+}
 
 func newFakeFormsClient() *fakeFormsClient {
-	return &fakeFormsClient{forms: map[string]*forms.Form{}, locs: map[string]googleapi.FileLocation{}}
+	return &fakeFormsClient{forms: map[string]*formsapi.Form{}, locs: map[string]drive.FileLocation{}}
 }
 
 func apiErr(code int) error {
@@ -53,7 +62,7 @@ func (c *fakeFormsClient) id(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, c.nextID)
 }
 
-func (c *fakeFormsClient) GetForm(_ context.Context, formID string) (*forms.Form, error) {
+func (c *fakeFormsClient) GetForm(_ context.Context, formID string) (*formsapi.Form, error) {
 	c.calls = append(c.calls, "GetForm")
 	if c.getFormErr != nil {
 		return nil, c.getFormErr
@@ -65,30 +74,30 @@ func (c *fakeFormsClient) GetForm(_ context.Context, formID string) (*forms.Form
 	return f, nil
 }
 
-func (c *fakeFormsClient) CreateForm(_ context.Context, title, documentTitle string) (*forms.Form, error) {
+func (c *fakeFormsClient) CreateForm(_ context.Context, title, documentTitle string) (*formsapi.Form, error) {
 	c.calls = append(c.calls, "CreateForm")
 	id := c.id("form")
 	if documentTitle == "" {
 		documentTitle = title
 	}
-	f := &forms.Form{
+	f := &formsapi.Form{
 		FormId:       id,
-		Info:         &forms.Info{Title: title, DocumentTitle: documentTitle},
+		Info:         &formsapi.Info{Title: title, DocumentTitle: documentTitle},
 		ResponderUri: "https://docs.google.com/forms/d/e/" + id + "/viewform",
-		Settings:     &forms.FormSettings{},
+		Settings:     &formsapi.FormSettings{},
 	}
 	if !c.legacy {
-		f.PublishSettings = &forms.PublishSettings{PublishState: &forms.PublishState{}}
+		f.PublishSettings = &formsapi.PublishSettings{PublishState: &formsapi.PublishState{}}
 	}
 	c.forms[id] = f
-	c.locs[id] = googleapi.FileLocation{ParentID: "my-drive-root"}
+	c.locs[id] = drive.FileLocation{ParentID: "my-drive-root"}
 	// Return a copy so later changes do not leak into the response.
 	cp := *f
-	cp.Info = &forms.Info{Title: f.Info.Title, DocumentTitle: f.Info.DocumentTitle}
+	cp.Info = &formsapi.Info{Title: f.Info.Title, DocumentTitle: f.Info.DocumentTitle}
 	return &cp, nil
 }
 
-func (c *fakeFormsClient) BatchUpdate(_ context.Context, formID string, req *forms.BatchUpdateFormRequest) (*forms.BatchUpdateFormResponse, error) {
+func (c *fakeFormsClient) BatchUpdate(_ context.Context, formID string, req *formsapi.BatchUpdateFormRequest) (*formsapi.BatchUpdateFormResponse, error) {
 	c.calls = append(c.calls, "BatchUpdate")
 	if c.batchFn != nil {
 		if err := c.batchFn(); err != nil {
@@ -107,7 +116,7 @@ func (c *fakeFormsClient) BatchUpdate(_ context.Context, formID string, req *for
 			if it.QuestionItem != nil {
 				q := *it.QuestionItem.Question
 				q.QuestionId = c.id("question")
-				it.QuestionItem = &forms.QuestionItem{Question: &q}
+				it.QuestionItem = &formsapi.QuestionItem{Question: &q}
 			}
 			i := int(r.CreateItem.Location.Index)
 			if i > len(f.Items) {
@@ -129,7 +138,7 @@ func (c *fakeFormsClient) BatchUpdate(_ context.Context, formID string, req *for
 			return nil, fmt.Errorf("fake: unsupported request %+v", r)
 		}
 	}
-	return &forms.BatchUpdateFormResponse{}, nil
+	return &formsapi.BatchUpdateFormResponse{}, nil
 }
 
 func (c *fakeFormsClient) SetPublishSettings(_ context.Context, formID string, published, accepting bool) error {
@@ -138,12 +147,12 @@ func (c *fakeFormsClient) SetPublishSettings(_ context.Context, formID string, p
 	if !ok {
 		return apiErr(http.StatusNotFound)
 	}
-	f.PublishSettings = &forms.PublishSettings{PublishState: &forms.PublishState{IsPublished: published, IsAcceptingResponses: accepting}}
+	f.PublishSettings = &formsapi.PublishSettings{PublishState: &formsapi.PublishState{IsPublished: published, IsAcceptingResponses: accepting}}
 	return nil
 }
 
-func (c *fakeFormsClient) TrashForm(_ context.Context, formID string) error {
-	c.calls = append(c.calls, "TrashForm")
+func (c *fakeFormsClient) TrashFile(_ context.Context, formID string) error {
+	c.calls = append(c.calls, "TrashFile")
 	if c.trashErr != nil {
 		return c.trashErr
 	}
@@ -156,14 +165,14 @@ func (c *fakeFormsClient) TrashForm(_ context.Context, formID string) error {
 	return nil
 }
 
-func (c *fakeFormsClient) GetFileLocation(_ context.Context, fileID string) (googleapi.FileLocation, error) {
+func (c *fakeFormsClient) GetFileLocation(_ context.Context, fileID string) (drive.FileLocation, error) {
 	c.calls = append(c.calls, "GetFileLocation")
 	if c.locErr != nil {
-		return googleapi.FileLocation{}, c.locErr
+		return drive.FileLocation{}, c.locErr
 	}
 	loc, ok := c.locs[fileID]
 	if !ok {
-		return googleapi.FileLocation{}, apiErr(http.StatusNotFound)
+		return drive.FileLocation{}, apiErr(http.StatusNotFound)
 	}
 	return loc, nil
 }
@@ -261,7 +270,7 @@ func itemList(t *testing.T, items ...formItemModel) types.List {
 
 // planItem is an items element as it appears in a plan: defaults applied and
 // IDs unknown.
-func planItem(key string, typ model.ItemType, title string, required bool, opts types.List) formItemModel {
+func planItem(key string, typ forms.ItemType, title string, required bool, opts types.List) formItemModel {
 	return formItemModel{
 		Key:         types.StringValue(key),
 		Type:        types.StringValue(string(typ)),
@@ -289,18 +298,18 @@ func basePlan(t *testing.T) formResourceModel {
 		ResponderURI:        types.StringUnknown(),
 		EditURI:             types.StringUnknown(),
 		Items: itemList(t,
-			planItem("name", model.ShortAnswer, "Name", true, types.ListNull(types.StringType)),
-			planItem("color", model.Radio, "Color", false, stringList(t, "red", "blue")),
-			planItem("more", model.Section, "", false, types.ListNull(types.StringType)),
-			planItem("note", model.Paragraph, "Note", false, types.ListNull(types.StringType)),
+			planItem("name", forms.ShortAnswer, "Name", true, types.ListNull(types.StringType)),
+			planItem("color", forms.Radio, "Color", false, stringList(t, "red", "blue")),
+			planItem("more", forms.Section, "", false, types.ListNull(types.StringType)),
+			planItem("note", forms.Paragraph, "Note", false, types.ListNull(types.StringType)),
 		),
 	}
 }
 
-func newTestResource(c googleapi.Client) *formResource {
+func newTestResource(c fakeAPI) *formResource {
 	r := &formResource{}
 	var resp resource.ConfigureResponse
-	r.Configure(context.Background(), resource.ConfigureRequest{ProviderData: c}, &resp)
+	r.Configure(context.Background(), resource.ConfigureRequest{ProviderData: &clients{forms: c, drive: c}}, &resp)
 	return r
 }
 
@@ -583,8 +592,8 @@ func TestFormResourceReadDrift(t *testing.T) {
 	// Edited in the UI: a title change and a new question at the front.
 	f.Info.Title = "Edited"
 	f.Items[0].Title = "Your name"
-	added := &forms.Item{ItemId: "ui-item", Title: "Added", QuestionItem: &forms.QuestionItem{
-		Question: &forms.Question{QuestionId: "ui-q", TextQuestion: &forms.TextQuestion{}},
+	added := &formsapi.Item{ItemId: "ui-item", Title: "Added", QuestionItem: &formsapi.QuestionItem{
+		Question: &formsapi.Question{QuestionId: "ui-q", TextQuestion: &formsapi.TextQuestion{}},
 	}}
 	f.Items = slices.Insert(f.Items, 0, added)
 
@@ -707,11 +716,11 @@ func TestModelToModel(t *testing.T) {
 	if f.DocumentTitle != "" || f.ID != "" {
 		t.Errorf("unknown values should be empty: %+v", f)
 	}
-	want := []model.Item{
-		{Key: "name", Type: model.ShortAnswer, Title: "Name", Required: true},
-		{Key: "color", Type: model.Radio, Title: "Color", Options: []string{"red", "blue"}},
-		{Key: "more", Type: model.Section},
-		{Key: "note", Type: model.Paragraph, Title: "Note"},
+	want := []forms.Item{
+		{Key: "name", Type: forms.ShortAnswer, Title: "Name", Required: true},
+		{Key: "color", Type: forms.Radio, Title: "Color", Options: []string{"red", "blue"}},
+		{Key: "more", Type: forms.Section},
+		{Key: "note", Type: forms.Paragraph, Title: "Note"},
 	}
 	if len(f.Items) != len(want) {
 		t.Fatalf("items = %+v", f.Items)
@@ -727,23 +736,23 @@ func TestModelToModel(t *testing.T) {
 func TestModelSetFromModel(t *testing.T) {
 	ctx := context.Background()
 	prior := []formItemModel{
-		planItem("text_empty_opts", model.ShortAnswer, "A", false, stringList(t)),
-		planItem("text_null_opts", model.ShortAnswer, "B", false, types.ListNull(types.StringType)),
+		planItem("text_empty_opts", forms.ShortAnswer, "A", false, stringList(t)),
+		planItem("text_null_opts", forms.ShortAnswer, "B", false, types.ListNull(types.StringType)),
 	}
-	f := model.Form{
+	f := forms.Form{
 		ID:           "F",
 		Title:        "T",
 		ResponderURI: "https://r",
 		Published:    true,
-		Items: []model.Item{
-			{Key: "text_empty_opts", ItemID: "i1", QuestionID: "q1", Type: model.ShortAnswer, Title: "A"},
-			{Key: "text_null_opts", ItemID: "i2", QuestionID: "q2", Type: model.ShortAnswer, Title: "B"},
-			{Key: "pick", ItemID: "i3", QuestionID: "q3", Type: model.Dropdown, Title: "C", Options: []string{"x"}},
-			{Key: "sec", ItemID: "i4", Type: model.Section},
+		Items: []forms.Item{
+			{Key: "text_empty_opts", ItemID: "i1", QuestionID: "q1", Type: forms.ShortAnswer, Title: "A"},
+			{Key: "text_null_opts", ItemID: "i2", QuestionID: "q2", Type: forms.ShortAnswer, Title: "B"},
+			{Key: "pick", ItemID: "i3", QuestionID: "q3", Type: forms.Dropdown, Title: "C", Options: []string{"x"}},
+			{Key: "sec", ItemID: "i4", Type: forms.Section},
 		},
 	}
 	var m formResourceModel
-	d := m.setFromModel(ctx, f, googleapi.FileLocation{ParentID: "P"}, prior)
+	d := m.setFromModel(ctx, f, drive.FileLocation{ParentID: "P"}, prior)
 	if d.HasError() {
 		t.Fatal(d)
 	}
