@@ -109,7 +109,7 @@ provider "googleforms" {
 }
 ```
 
-`drive` は制限付き（restricted）スコープで、認証の手順が増える（個人は自前の OAuth クライアント、Workspace はドメイン全体の委任で `drive` を許可する。それぞれ下に書く）。
+`drive` は制限付き（restricted）スコープ。個人は自前の OAuth クライアントのデータアクセスに、Workspace はドメイン全体の委任に `drive` を足す（それぞれ下に書く）。
 
 ### Drive が 403 / 404 を返したとき
 
@@ -122,14 +122,56 @@ provider "googleforms" {
 
 ### 個人アカウント（My Drive で動作確認）
 
-既定のスコープで ADC を作る。`cloud-platform` は gcloud が要求するので一緒に付ける。
+ADC（Application Default Credentials）を自前の OAuth クライアントで作る。gcloud 既定のクライアントに Forms や Drive のスコープを求めると、「このアプリはブロックされます」（`This app is blocked` / `Access blocked: Authorization Error`）で拒否される。Google Cloud 外のスコープを使うときは、自前の OAuth クライアント ID を `--client-id-file` で渡すよう公式に案内されている（[ADC のトラブルシューティング](https://cloud.google.com/docs/authentication/troubleshoot-adc)）。
+
+#### 1. API を有効にする
+
+Google Cloud コンソールでプロジェクトを選び（なければ作り）、Google Forms API と Google Drive API を有効にする。
+
+#### 2. Google Auth Platform を設定する
+
+コンソールのメニューから「Google Auth Platform」を開く。画面は「ブランディング（Branding）」「対象（Audience）」「クライアント（Clients）」「データアクセス（Data Access）」などに分かれている。
+
+1. 「ブランディング」を開く。未設定なら「Get started」（開始）を押し、次を入れて作成する
+   - アプリ情報: アプリ名と、ユーザーサポートのメールアドレス
+   - 対象（Audience）: 「外部（External）」。Workspace の組織内だけで使うなら「内部（Internal）」でもよい
+   - 連絡先: 自分のメールアドレス
+   - Google API サービスのユーザーデータに関するポリシーに同意する
+2. 「対象」を開く。公開ステータス（Publishing status）は「Testing」のままにし、「Publish app」は押さない。「Test users」の「Add users」で自分のアカウントを足して保存する
+3. 「データアクセス」を開き、「Add or remove scopes」で次のスコープを足して保存する。一覧に出ないときは、ダイアログの手入力欄（Manually add scopes）に URL を貼る
+   - `https://www.googleapis.com/auth/forms.body`
+   - `https://www.googleapis.com/auth/drive.file`
+   - `drive` を使うなら `https://www.googleapis.com/auth/drive` も（後述）
+
+テスト中のアプリには制約がある。テストユーザーは 100 人まで。テストユーザーの同意（リフレッシュトークンを含む）は同意から 7 日で切れるので、そのたびに手順 4 の login をやり直す。
+
+#### 3. OAuth クライアントを作る
+
+1. 「クライアント」を開き、「Create client」を押す
+2. アプリケーションの種類（Application type）に「Desktop app」を選び、名前を付けて作成する
+3. 作成直後に、クライアント シークレットを含む JSON をダウンロードする。シークレットの全体を見られるのは作成時だけで、あとからは末尾 4 文字しか表示されない
+
+ダウンロードした JSON は秘密情報なので、リポジトリの外（例: `~/.config/googleforms/client_secret.json`）に置く。リポジトリの [.gitignore](.gitignore) は `*.json` と `client_secret*` を無視するが、それに頼らず中に置かない。
+
+#### 4. ADC を作る
 
 ```sh
 gcloud auth application-default login \
+  --client-id-file="$HOME/.config/googleforms/client_secret.json" \
   --scopes=https://www.googleapis.com/auth/forms.body,https://www.googleapis.com/auth/drive.file,https://www.googleapis.com/auth/cloud-platform
 ```
 
-API の呼び出しで quota project が未設定だというエラーが出たら、Forms API と Drive API を有効にしたプロジェクトを quota project に設定する。
+- `cloud-platform` は外せない。`--scopes` に含めないと、gcloud が「scope is required but not requested」で止まる
+- `--scopes` は既定のスコープの一覧を置き換える。要るものはすべて並べる
+- ブラウザで同意画面が開く。テスト中のアプリなので、同意の前に、未確認のアプリだという警告が出る。自分で作ったクライアントであることを確かめ、画面の案内に従って先へ進み、スコープに同意する
+- ADC は `~/.config/gcloud/application_default_credentials.json` に書かれ、それまでの ADC は上書きされる。中にリフレッシュトークンが入るので人に渡さない
+- 環境変数 `GOOGLE_APPLICATION_CREDENTIALS` は設定しない。設定すると、こちらの ADC より優先される。ダウンロードしたクライアント JSON はそこに指定できない（資格情報ではない）
+
+#### 5. quota project
+
+`--client-id-file` を使うと、gcloud は ADC に quota project を書かない。そのときの課金と割り当ては、OAuth クライアントを持つプロジェクト（手順 1 で API を有効にしたプロジェクト）に付く。ふつうはこのままでよい。
+
+API の呼び出しで quota project が未設定だというエラーが出たら、Forms API と Drive API を有効にしたプロジェクトを quota project に設定する。自分のアカウントにそのプロジェクトの `serviceusage.services.use` 権限（Service Usage Consumer ロールに含まれる）が要る。
 
 ```sh
 gcloud auth application-default set-quota-project <PROJECT>
@@ -137,30 +179,30 @@ gcloud auth application-default set-quota-project <PROJECT>
 
 provider は ADC ファイル（または `credentials`）の `quota_project_id` を quota project として送る。環境変数 `GOOGLE_CLOUD_QUOTA_PROJECT` を設定すると、そちらが優先される。
 
-provider の設定は空でよい。
+#### 6. provider の設定
+
+既定のスコープなら、provider の設定は空でよい。
 
 ```hcl
 provider "googleforms" {}
 ```
 
+`drive.file` の付与は OAuth クライアント単位なので、別のクライアント（たとえば以前の gcloud 既定のクライアント）で作ったフォームは、このクライアントの ADC からは Drive 側で見えない。
+
 #### `drive` を足すとき
 
-この手順は `scopes` に `drive` を足すときだけ要る。既定の `drive.file` は制限なし（non-sensitive）のスコープなので、gcloud 既定の OAuth クライアントでも通りやすい。
+`drive` は制限付き（restricted）スコープで、Google の確認（審査）を通していないアプリでは、テストユーザーとして自分で使う範囲にとどまる。
 
-`drive` は制限付きスコープなので、gcloud 既定の OAuth クライアントでは「このアプリはブロックされています」などと拒否されることがある。自前の OAuth クライアントを作って渡す。
-
-1. Google Cloud コンソールでプロジェクトを選び、Google Forms API と Google Drive API を有効にする
-2. 「Google Auth Platform」（OAuth 同意画面）を設定する。対象は「外部」、公開ステータスは「テスト」のままにし、テストユーザーに自分のアカウントを登録する
-3. 「クライアント」で OAuth クライアント ID を作る。種類は「デスクトップ アプリ」。JSON をダウンロードする
-4. その JSON を `--client-id-file` で渡して ADC を作り直す
+1. 「データアクセス」に `https://www.googleapis.com/auth/drive` を足す
+2. `--scopes` に `drive` を足して ADC を作り直す
 
    ```sh
    gcloud auth application-default login \
-     --client-id-file=/path/to/client_secret.json \
+     --client-id-file="$HOME/.config/googleforms/client_secret.json" \
      --scopes=https://www.googleapis.com/auth/forms.body,https://www.googleapis.com/auth/drive,https://www.googleapis.com/auth/cloud-platform
    ```
 
-5. provider の `scopes` に `drive` を足す（上の例）
+3. provider の `scopes` に `drive` を足す（上の例）
 
 ### Workspace（共有ドライブで実運用）
 
