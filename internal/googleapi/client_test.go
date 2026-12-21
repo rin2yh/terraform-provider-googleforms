@@ -137,6 +137,15 @@ func TestClientRequests(t *testing.T) {
 				Body:  map[string]any{},
 			},
 		},
+		{
+			name: "rename file",
+			call: func(c *client) error { return c.RenameFile(ctx, "f1", "New name") },
+			want: recordedRequest{
+				Method: http.MethodPatch, Path: "/files/f1",
+				Query: map[string]string{"supportsAllDrives": "true", "fields": "id"},
+				Body:  map[string]any{"name": "New name"},
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -184,6 +193,23 @@ func TestDriveCallsHintMissingDriveScope(t *testing.T) {
 	err = c.MoveFile(ctx, "f1", "from", "to")
 	if err == nil || strings.Contains(err.Error(), "provider's scopes") {
 		t.Errorf("MoveFile() error = %v, want no hint when the drive scope is used", err)
+	}
+}
+
+func TestRenameFileHintsMissingDriveScope(t *testing.T) {
+	ctx := context.Background()
+	forbidden := `{"error": {"code": 403, "message": "Insufficient permissions"}}`
+
+	c, _ := newTestClient(t, DefaultScopes, http.StatusForbidden, forbidden)
+	err := c.RenameFile(ctx, "f1", "New name")
+	if err == nil || !strings.Contains(err.Error(), ScopeDrive+`"`) {
+		t.Errorf("RenameFile() error = %v, want a hint about %s", err, ScopeDrive)
+	}
+
+	c, _ = newTestClient(t, []string{ScopeFormsBody, ScopeDrive}, http.StatusForbidden, forbidden)
+	err = c.RenameFile(ctx, "f1", "New name")
+	if err == nil || strings.Contains(err.Error(), "provider's scopes") {
+		t.Errorf("RenameFile() error = %v, want no hint when the drive scope is used", err)
 	}
 }
 

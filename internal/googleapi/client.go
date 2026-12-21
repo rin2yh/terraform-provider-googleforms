@@ -51,6 +51,7 @@ type Client interface {
 	TrashForm(ctx context.Context, formID string) error
 	GetFileLocation(ctx context.Context, fileID string) (FileLocation, error)
 	MoveFile(ctx context.Context, fileID, fromParentID, toParentID string) error
+	RenameFile(ctx context.Context, fileID, name string) error
 }
 
 type client struct {
@@ -144,6 +145,15 @@ func (c *client) MoveFile(ctx context.Context, fileID, fromParentID, toParentID 
 		AddParents(toParentID).
 		RemoveParents(fromParentID).
 		SupportsAllDrives(true).
+		Context(ctx).
+		Do()
+	return wrapDriveError(err, c.scopes)
+}
+
+func (c *client) RenameFile(ctx context.Context, fileID, name string) error {
+	_, err := c.drive.Files.Update(fileID, &drive.File{Name: name}).
+		SupportsAllDrives(true).
+		Fields("id").
 		Context(ctx).
 		Do()
 	return wrapDriveError(err, c.scopes)

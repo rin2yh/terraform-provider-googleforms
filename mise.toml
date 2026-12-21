@@ -1,0 +1,2 @@
+[tools]
+"aqua:hashicorp/terraform" = "1.17.3"

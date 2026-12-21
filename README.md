@@ -32,15 +32,25 @@ resource "googleforms_form" "survey" {
 
 ## ビルドとインストール
 
-Go が要る（バージョンは [go.mod](go.mod) を見る）。
+Go が要る（バージョンは [go.mod](go.mod) を見る）。Terraform は [mise](https://mise.jdx.dev/) で入れる。版は [mise.toml](mise.toml) で固定している。
 
 ```sh
+mise install   # mise.toml の版の terraform を入れる
 make install   # go install と同じ
 ```
 
 バイナリは `$(go env GOBIN)`、空なら `$(go env GOPATH)/bin`（多くは `~/go/bin`）に入る。
 
-Terraform にこのバイナリを使わせるには `dev_overrides` を設定する。[examples/provider-install/.terraformrc](examples/provider-install/.terraformrc) を `~/.terraformrc` にコピーし、パスを上の出力先に書き換える。
+Terraform にこのバイナリを使わせるには `dev_overrides` を設定する。[examples/provider-install/.terraformrc](examples/provider-install/.terraformrc) はひな形なので直接書き換えない。リポジトリの外へコピーし、パスを上の出力先に置き換えて、`TF_CLI_CONFIG_FILE` で指す。
+
+```sh
+mkdir -p ~/.config/googleforms
+sed "s|/Users/<you>/go/bin|$(go env GOPATH)/bin|" \
+  examples/provider-install/.terraformrc > ~/.config/googleforms/terraformrc
+export TF_CLI_CONFIG_FILE=~/.config/googleforms/terraformrc
+```
+
+`GOBIN` を設定しているなら `$(go env GOPATH)/bin` を `$(go env GOBIN)` に替える。コピーした内容は次のようになる。
 
 ```hcl
 provider_installation {
@@ -51,12 +61,12 @@ provider_installation {
 }
 ```
 
+plan の前に認証を済ませておく。個人アカウントなら ADC を作る（手順は「[認証](#認証)」を見る）。ADC が無いと plan は provider の設定の段階で失敗する。
+
 `dev_overrides` を使うときは `terraform init` は要らない。`terraform plan` から始める。
 
 ```sh
-cd examples
-terraform plan
-terraform apply
+mise exec -- terraform -chdir=examples plan
 ```
 
 詳しい手順は [examples/provider-install/README.md](examples/provider-install/README.md) を見る。
@@ -108,6 +118,7 @@ provider "googleforms" {
 - **読み取り（plan・refresh・import）**: フォームの有無は Forms API だけで判断する。Drive の置き場所が読めないときは、`folder_id` と `drive_id` を前回の値のまま保ち、「`drive` を足す」よう警告を出す。処理は止めない
 - **削除**: Drive がゴミ箱への移動を 404 で断ったら、Forms API でフォームの有無を確かめる。フォームがもう無ければ警告だけ出して削除済みとする。残っていれば「`drive` を足す」よう求めるエラーにする（state からは消さない）。403 のときも同じ説明付きのエラーになる
 - **移動（`folder_id`）**: 置き場所の取得や移動が 403 / 404 で失敗したら、エラーにする。`scopes` に `drive` がなければ「`drive` を足す」旨の説明を付ける
+- **改名（`document_title`）**: Drive の改名が 403 / 404 で失敗したら、エラーにする。`scopes` に `drive` がなければ「`drive` を足す」旨の説明を付ける
 
 ### 個人アカウント（My Drive で動作確認）
 
@@ -182,7 +193,7 @@ provider "googleforms" {
 | --- | --- | --- |
 | `id` | 計算 | フォーム ID |
 | `title` | 必須 | フォームのタイトル（回答者に見える） |
-| `document_title` | 任意 | Drive 上のファイル名。**変えると作り直しになり、それまでの回答は消える** |
+| `document_title` | 任意 | Drive 上のファイル名。変えると Drive でファイル名を変える（作り直さないので回答は残る）。Drive で手で改名すると、次の plan に update として出る |
 | `description` | 任意 | フォームの説明 |
 | `email_collection_type` | 任意 | `DO_NOT_COLLECT`（既定）、`VERIFIED`、`RESPONDER_INPUT` |
 | `published` | 任意 | 公開するか。既定 `true` |

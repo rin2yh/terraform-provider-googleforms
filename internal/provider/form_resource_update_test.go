@@ -15,6 +15,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
@@ -36,10 +37,11 @@ type fakeFormsAPI struct {
 	// editBeforeBatch simulates someone editing the form between GetForm and
 	// BatchUpdate.
 	editBeforeBatch bool
-	// locErr, moveErr and publishErr make GetFileLocation, MoveFile and
-	// SetPublishSettings fail.
+	// locErr, moveErr, renameErr and publishErr make GetFileLocation,
+	// MoveFile, RenameFile and SetPublishSettings fail.
 	locErr     error
 	moveErr    error
+	renameErr  error
 	publishErr error
 }
 
@@ -162,6 +164,17 @@ func (f *fakeFormsAPI) MoveFile(_ context.Context, _, from, to string) error {
 		return fmt.Errorf("move from %q, but the form is in %q", from, f.loc.ParentID)
 	}
 	f.loc.ParentID = to
+	return nil
+}
+
+func (f *fakeFormsAPI) RenameFile(_ context.Context, _, name string) error {
+	f.calls = append(f.calls, fmt.Sprintf("RenameFile(%s)", name))
+	if f.renameErr != nil {
+		return f.renameErr
+	}
+	f.form.Info.DocumentTitle = name
+	// Renaming the Drive file may advance the form's revision.
+	f.revision++
 	return nil
 }
 
@@ -470,6 +483,10 @@ func TestUpdatePartialFailureKeepsNewIDs(t *testing.T) {
 			plan.FolderID = types.StringValue("folder-2")
 			api.moveErr = errors.New("move refused")
 		}},
+		{"rename fails", func(api *fakeFormsAPI, plan *formResourceModel) {
+			plan.DocumentTitle = types.StringValue("doc2")
+			api.renameErr = errors.New("rename refused")
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -502,8 +519,65 @@ func TestUpdatePartialFailureKeepsNewIDs(t *testing.T) {
 				t.Errorf("new item = key %s item_id %s question_id %s, want n new-item-1 new-q-1", n.Key, n.ItemID, n.QuestionID)
 			}
 			// The state reflects the form, not the failed part of the plan.
-			if !got.AcceptingResponses.ValueBool() || got.FolderID.ValueString() == "folder-2" {
-				t.Errorf("accepting=%s folder=%s, want the remote values", got.AcceptingResponses, got.FolderID)
+			if !got.AcceptingResponses.ValueBool() || got.FolderID.ValueString() == "folder-2" ||
+				got.DocumentTitle.ValueString() != "doc" {
+				t.Errorf("accepting=%s folder=%s document_title=%s, want the remote values",
+					got.AcceptingResponses, got.FolderID, got.DocumentTitle)
+			}
+		})
+	}
+}
+
+func TestUpdateDocumentTitle(t *testing.T) {
+	api := &fakeFormsAPI{form: remoteForm(), loc: googleapi.FileLocation{ParentID: "folder-1"}}
+	state := baseState(t)
+	// Change the title and the items with the document title, so the rename
+	// must not break batchUpdate's revision check.
+	plan := tfForm(t, "T2", "folder-1", true, true,
+		append(items(t, state), unknownIDs(tfItem("n", "paragraph", "N", "", "")))...)
+	plan.DocumentTitle = types.StringValue("doc2")
+	got, resp := runUpdate(t, api, state, plan)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("Update: %v", resp.Diagnostics)
+	}
+	wantCalls := []string{"GetForm", "BatchUpdate", "RenameFile(doc2)", "GetForm", "GetFileLocation"}
+	if d := cmp.Diff(wantCalls, api.calls); d != "" {
+		t.Errorf("calls (-want +got):\n%s", d)
+	}
+	for _, r := range api.batches[0].Requests {
+		if r.UpdateFormInfo != nil && (strings.Contains(r.UpdateFormInfo.UpdateMask, "documentTitle") || r.UpdateFormInfo.Info.DocumentTitle != "") {
+			t.Errorf("batchUpdate sets the document title: mask %q", r.UpdateFormInfo.UpdateMask)
+		}
+	}
+	if got.DocumentTitle.ValueString() != "doc2" || got.Title.ValueString() != "T2" {
+		t.Errorf("document_title=%s title=%s, want doc2 T2", got.DocumentTitle, got.Title)
+	}
+}
+
+func TestUpdateDocumentTitleUnchanged(t *testing.T) {
+	tests := []struct {
+		name  string
+		title types.String
+	}{
+		{"same", types.StringValue("doc")},
+		{"unknown", types.StringUnknown()},
+		{"empty", types.StringValue("")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := &fakeFormsAPI{form: remoteForm(), loc: googleapi.FileLocation{ParentID: "folder-1"}}
+			state := baseState(t)
+			plan := baseState(t)
+			plan.Title = types.StringValue("T2")
+			plan.DocumentTitle = tt.title
+			_, resp := runUpdate(t, api, state, plan)
+			if resp.Diagnostics.HasError() {
+				t.Fatalf("Update: %v", resp.Diagnostics)
+			}
+			for _, c := range api.calls {
+				if strings.HasPrefix(c, "RenameFile") {
+					t.Errorf("unexpected %s", c)
+				}
 			}
 		})
 	}
@@ -648,6 +722,46 @@ func TestModifyPlanDestroy(t *testing.T) {
 	}
 	if !resp.Plan.Raw.IsNull() {
 		t.Errorf("destroy plan changed: %s", resp.Plan.Raw)
+	}
+}
+
+// Changing document_title renames the file in place; it must not replace the
+// form, which would lose its responses.
+func TestModifyPlanDocumentTitleInPlace(t *testing.T) {
+	ctx := context.Background()
+	state := baseState(t)
+	plan := baseState(t)
+	plan.DocumentTitle = types.StringValue("doc2")
+	got, resp := runModifyPlan(t, &state, &plan)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("ModifyPlan: %v", resp.Diagnostics)
+	}
+	if len(resp.RequiresReplace) > 0 {
+		t.Errorf("ModifyPlan requires replace: %v", resp.RequiresReplace)
+	}
+	if got.DocumentTitle.ValueString() != "doc2" {
+		t.Errorf("document_title = %s, want doc2", got.DocumentTitle)
+	}
+
+	attr, ok := resourceSchema(t).Attributes["document_title"].(schema.StringAttribute)
+	if !ok {
+		t.Fatal("document_title is not a string attribute")
+	}
+	for _, m := range attr.PlanModifiers {
+		req := planmodifier.StringRequest{
+			Path:        path.Root("document_title"),
+			StateValue:  types.StringValue("doc"),
+			PlanValue:   types.StringValue("doc2"),
+			ConfigValue: types.StringValue("doc2"),
+			State:       toState(t, resourceSchema(t), &state),
+			Plan:        toPlan(t, resourceSchema(t), &plan),
+		}
+		var mresp planmodifier.StringResponse
+		mresp.PlanValue = req.PlanValue
+		m.PlanModifyString(ctx, req, &mresp)
+		if mresp.RequiresReplace {
+			t.Errorf("plan modifier %q requires replace", m.Description(ctx))
+		}
 	}
 }
 

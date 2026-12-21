@@ -102,8 +102,8 @@ func knownOrUnknown(s string) types.String {
 }
 
 // Update diffs the latest remote form against the plan, applies the changes
-// in one revision-checked batchUpdate, moves the Drive file, sets the publish
-// state and reads the form back.
+// in one revision-checked batchUpdate, renames and moves the Drive file, sets
+// the publish state and reads the form back.
 func (r *formResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var plan, state formResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -152,6 +152,7 @@ func (r *formResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		resp.Diagnostics.AddError("Failed to plan form changes", err.Error())
 		return
 	}
+
 	if len(reqs) > 0 {
 		_, err := r.client.BatchUpdate(ctx, formID, &forms.BatchUpdateFormRequest{
 			Requests: reqs,
@@ -184,10 +185,21 @@ func (r *formResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	resp.Diagnostics.Append(resp.State.Set(ctx, &newState)...)
 }
 
-// moveAndPublish moves the form into the planned folder and sets the planned
-// publish state, skipping whichever is already as planned.
+// moveAndPublish renames the form's Drive file, moves it into the planned
+// folder and sets the planned publish state, skipping whichever is already as
+// planned.
 func (r *formResource) moveAndPublish(ctx context.Context, formID string, plan, state formResourceModel, current, desired model.Form) diag.Diagnostics {
 	var diags diag.Diagnostics
+	// The document title is the Drive file name, which batchUpdate cannot
+	// change. Rename after batchUpdate: a rename may advance the form's
+	// revision and break batchUpdate's revision check.
+	if title := plan.DocumentTitle; !title.IsNull() && !title.IsUnknown() && title.ValueString() != "" &&
+		title.ValueString() != current.DocumentTitle {
+		if err := r.client.RenameFile(ctx, formID, title.ValueString()); err != nil {
+			diags.AddError("Failed to rename the form", err.Error())
+			return diags
+		}
+	}
 	// Only touch Drive when folder_id changes: drive.file cannot see forms
 	// created elsewhere, so reading the location on every update would block
 	// updates of imported forms.

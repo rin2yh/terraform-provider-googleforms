@@ -11,6 +11,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
@@ -34,6 +35,7 @@ type fakeFormsClient struct {
 	getFormErr error
 	locErr     error
 	trashErr   error
+	renameErr  error
 }
 
 var _ googleapi.Client = (*fakeFormsClient)(nil)
@@ -180,6 +182,20 @@ func (c *fakeFormsClient) MoveFile(_ context.Context, fileID, from, to string) e
 		loc.DriveID = to
 	}
 	c.locs[fileID] = loc
+	return nil
+}
+
+// RenameFile renames the Drive file, which is also the form's document title.
+func (c *fakeFormsClient) RenameFile(_ context.Context, fileID, name string) error {
+	c.calls = append(c.calls, "RenameFile")
+	if c.renameErr != nil {
+		return c.renameErr
+	}
+	f, ok := c.forms[fileID]
+	if !ok {
+		return apiErr(http.StatusNotFound)
+	}
+	f.Info.DocumentTitle = name
 	return nil
 }
 
@@ -910,5 +926,46 @@ func TestFormResourceValidateConfig(t *testing.T) {
 				t.Errorf("want error containing %q, got %v", tt.wantErr, resp.Diagnostics)
 			}
 		})
+	}
+}
+
+// --- document_title ---
+
+func TestFormResourceDocumentTitleNotReplaced(t *testing.T) {
+	ctx := context.Background()
+	a, ok := formSchema(t).Attributes["document_title"].(schema.StringAttribute)
+	if !ok {
+		t.Fatal("document_title is not a string attribute")
+	}
+	for _, pm := range a.PlanModifiers {
+		var resp planmodifier.StringResponse
+		req := planmodifier.StringRequest{
+			StateValue:  types.StringValue("old"),
+			PlanValue:   types.StringValue("new"),
+			ConfigValue: types.StringValue("new"),
+		}
+		pm.PlanModifyString(ctx, req, &resp)
+		if resp.RequiresReplace {
+			t.Errorf("%T requires replacement on a document_title change", pm)
+		}
+	}
+}
+
+func TestFormResourceReadDocumentTitleDrift(t *testing.T) {
+	c := newFakeFormsClient()
+	r := newTestResource(c)
+	st := mustCreate(t, r, basePlan(t))
+	id := decodeState(t, st).ID.ValueString()
+
+	// Renamed by hand in Drive.
+	if err := c.RenameFile(context.Background(), id, "renamed"); err != nil {
+		t.Fatal(err)
+	}
+	st2, d := read(t, r, st)
+	if d.HasError() {
+		t.Fatal(d)
+	}
+	if got := decodeState(t, st2).DocumentTitle.ValueString(); got != "renamed" {
+		t.Errorf("document_title = %q, want renamed", got)
 	}
 }

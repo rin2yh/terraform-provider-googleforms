@@ -25,7 +25,7 @@ provider "googleforms" {
 
 resource "googleforms_form" "survey" {
   title          = "GopherCon 参加者アンケート"
-  document_title = "gophercon-survey" # Drive 上のファイル名。変えると作り直しになり回答が消える
+  document_title = "gophercon-survey" # Drive 上のファイル名。変えると Drive で改名する（回答は残る）
   description    = "当日の感想を教えてください。"
 
   email_collection_type = "VERIFIED" # DO_NOT_COLLECT | VERIFIED | RESPONDER_INPUT
