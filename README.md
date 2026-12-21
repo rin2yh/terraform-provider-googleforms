@@ -30,6 +30,182 @@ resource "googleforms_form" "survey" {
 
 全項目を使った例は [examples/main.tf](examples/main.tf) にある。
 
+## はじめに（個人の Google アカウントで使う）
+
+自分の Google Cloud プロジェクトに OAuth クライアントを作り、そのクライアントで自分のアカウントを認可する。どれも最初の一度だけでよい。
+
+1. Google Cloud プロジェクトと OAuth クライアントを作る（同意画面は個人モード）
+2. プロジェクトで Google Forms API と Google Drive API を有効にする
+3. `googleforms-login` でログインし、資格情報 JSON を作る
+4. 資格情報を手元では環境変数か `credentials` に、CI では Secret に置く
+5. `terraform plan` / `apply` する
+
+### 1. プロジェクトと OAuth クライアントを作る（個人モード）
+
+1. Google Cloud コンソールの個人モードの開始ページ（[console.cloud.google.com/auth/overview/personal](https://console.cloud.google.com/auth/overview/personal)）を開く
+2. プロジェクトを選ぶ。個人モードのプロジェクトがまだ無ければ、続けると新しく作られる（既定の名前は `personal-mode-app`）
+3. アプリケーションの種類に「デスクトップ アプリ」（Desktop app）を選び、利用規約に同意して続ける
+4. 作成後のダイアログで「JSON をダウンロード」する。ダイアログを閉じるとクライアント シークレットは二度と表示されないので、ここで必ず保存する
+
+個人モードには次の性質がある（[公式の説明](https://support.google.com/cloud/answer/15549945)）。
+
+- 認可できるのは、アプリを作った本人の Google アカウント 1 つだけ。ほかのアカウントでは `client_user_mismatch` のエラーになる
+- OAuth アプリの審査（検証）が要らず、「未確認のアプリ」の画面も出ない
+- 「テスト」状態の外部アプリにある、リフレッシュトークンの 7 日での失効とユーザー数の上限がかからない
+- 一度個人モードにしたプロジェクトは、外部（External）や内部（Internal）に変えられない。ほかの人にも使わせたくなったら、別のプロジェクトを作る
+
+Workspace の組織に属するアカウントでは、組織の管理者の設定によって認可が止められることがある。
+
+### 2. API を有効にする
+
+1 で選んだプロジェクトの「API とサービス」→「ライブラリ」で、次の 2 つを有効にする。
+
+- Google Forms API
+- Google Drive API
+
+### 3. `googleforms-login` でログインする
+
+[cmd/googleforms-login](cmd/googleforms-login) は、1 で落とした OAuth クライアントの JSON で認可し、リフレッシュトークン入りの資格情報 JSON（`type` が `authorized_user`）を標準出力に出す。gcloud は使わない。
+
+```sh
+go install github.com/rin2yh/terraform-provider-googleforms/cmd/googleforms-login@latest
+googleforms-login --client-secret-file=/path/to/client_secret.json > ~/.config/googleforms/credentials.json
+chmod 600 ~/.config/googleforms/credentials.json
+```
+
+ブラウザが開くので、1 のプロジェクトを作ったアカウントで同意する。案内と認可 URL は標準エラーに、資格情報だけが標準出力に出る。
+
+| フラグ | 既定 | 説明 |
+| --- | --- | --- |
+| `--client-secret-file` | （必須） | デスクトップ アプリの OAuth クライアントの JSON |
+| `--scopes` | なし | `drive.file` に足すスコープ。カンマ区切り（例: `https://www.googleapis.com/auth/drive`） |
+| `--no-browser` | `false` | ブラウザを自動で開かない。標準エラーに出た URL を手で開く |
+| `--timeout` | `5m` | ブラウザでの同意を待つ時間 |
+
+既定のスコープは `drive.file` だけ。`drive` が要る場合（「[リソースごとに要る権限](#リソースごとに要る権限)」）は `--scopes` で足し、provider の `scopes` にも同じものを書く。`--scopes` で足したスコープは、プロジェクトの「データアクセス」にも足しておく。
+
+出力した資格情報には秘密の値（クライアント シークレットとリフレッシュトークン）が入る。リポジトリに置かず、ログにも貼らない。
+
+### 4. 資格情報を置く
+
+provider は資格情報を次の順に探す。
+
+1. provider の `credentials`（JSON のパスか中身）
+2. 環境変数 `GOOGLEFORMS_CREDENTIALS`（JSON のパスか中身）
+3. Application Default Credentials（ADC）。`gcloud auth application-default login` で作った ADC で動かしていたなら、その道も残っている
+
+手元では環境変数で渡すのが手早い。
+
+```sh
+export GOOGLEFORMS_CREDENTIALS=~/.config/googleforms/credentials.json
+```
+
+provider の設定は空のままでよい。
+
+```hcl
+provider "googleforms" {}
+```
+
+CI（GitHub Actions）では、Environment の Secret `GOOGLEFORMS_CREDENTIALS` に入れる。`googleforms-login` の出力を `gh secret set` へそのままパイプで渡せば、ファイルに残らない。
+
+```sh
+googleforms-login --client-secret-file=/path/to/client_secret.json \
+  | gh secret set GOOGLEFORMS_CREDENTIALS --env production
+```
+
+手元と CI では、同じ OAuth クライアントで作った資格情報を使う。`drive.file` で触れるのは、同じ OAuth クライアントで作ったファイルだけなので、別のクライアント（たとえば gcloud 既定のクライアント）で作った資格情報からは、もう片方で作ったフォームが見えない。
+
+ワークフローの例と Environment・Secret の作り方は [examples/github-actions](examples/github-actions/README.md) にある。
+
+### 5. plan / apply
+
+provider のバイナリを入れて `dev_overrides` を設定し（「[ビルドとインストール](#ビルドとインストール)」）、plan から始める。
+
+```sh
+mise exec -- terraform -chdir=examples plan
+```
+
+## リソースごとに要る権限
+
+既定のスコープは `drive.file` だけ。`drive.file` で触れるのは、同じ OAuth クライアントで作ったファイルだけになる。provider が作ったフォームの作成・更新・削除は既定のままでできる。それ以外のファイルやフォルダに触るときだけ `scopes` に `https://www.googleapis.com/auth/drive` を足す。
+
+| 操作 | `drive.file`（既定） | `drive` を足したとき |
+| --- | --- | --- |
+| フォームを作る・質問や設定を更新する・ゴミ箱へ移す | できる | できる |
+| provider が作ったフォームを改名する（`document_title`） | できる | できる |
+| 既存のフォームを import する | できない | できる |
+| 手で作ったフォルダ（既存のフォルダ）を `folder_id` に指定して置く・移す | できない | できる |
+| 共有ドライブに置く | できない | できる |
+| 別の OAuth クライアントの資格情報で作ったフォームを扱う | できない | できる |
+
+`drive` を足すと、そのアカウントの Drive のすべてのファイルに届く。要るときだけ足す。
+
+### `drive` を足すとき
+
+1. `googleforms-login` を `--scopes` 付きで実行し直して資格情報を作り直す
+
+   ```sh
+   googleforms-login --client-secret-file=/path/to/client_secret.json \
+     --scopes=https://www.googleapis.com/auth/drive > ~/.config/googleforms/credentials.json
+   ```
+
+2. provider の `scopes` に `drive` を書く
+
+   ```hcl
+   provider "googleforms" {
+     scopes = [
+       "https://www.googleapis.com/auth/drive.file",
+       "https://www.googleapis.com/auth/drive",
+     ]
+   }
+   ```
+
+`drive` は Google の区分では制限付き（restricted）スコープにあたる。個人モードのアプリは審査が要らないと公式に書かれているが、制限付きスコープでも審査なしで通るかは確かめていない。
+
+### Drive が 403 / 404 を返したとき
+
+`drive.file` では、ほかの OAuth クライアントで作ったフォームや手で作ったフォルダが Drive から見えない（403 か 404 になる）。そのとき provider は次のように振る舞う。
+
+- **読み取り（plan・refresh・import）**: フォームの有無は Forms API だけで判断する。Drive の置き場所が読めないときは、`folder_id` と `drive_id` を前回の値のまま保ち、「`drive` を足す」よう警告を出す。処理は止めない
+- **削除**: Drive がゴミ箱への移動を 404 で断ったら、Forms API でフォームの有無を確かめる。フォームがもう無ければ警告だけ出して削除済みとする。残っていれば「`drive` を足す」よう求めるエラーにする（state からは消さない）。403 のときも同じ説明付きのエラーになる
+- **移動（`folder_id`）**: 置き場所の取得や移動が 403 / 404 で失敗したら、エラーにする。`scopes` に `drive` がなければ「`drive` を足す」旨の説明を付ける
+- **改名（`document_title`）**: Drive の改名が 403 / 404 で失敗したら、エラーにする。`scopes` に `drive` がなければ「`drive` を足す」旨の説明を付ける
+
+## Workspace（共有ドライブで実運用）
+
+Workspace の組織では、サービスアカウントにドメイン全体の委任を与えて利用者になりすます（`impersonate_user`）方法も使える。フォームは共有ドライブに置くので `drive` が要る。個人の Gmail アカウントには勧めない（なりすましができず、サービスアカウント自身の Drive には容量が無い）。
+
+1. Google Cloud プロジェクトで Google Forms API と Google Drive API を有効にする
+2. サービスアカウントを作り、鍵（JSON）を発行する
+3. サービスアカウントの「クライアント ID」（数字）を控える
+4. Workspace の管理コンソールで「セキュリティ」→「API の制御」→「ドメイン全体の委任」を開き、そのクライアント ID に次のスコープを登録する
+   - `https://www.googleapis.com/auth/drive.file`
+   - `https://www.googleapis.com/auth/drive`
+5. なりすます利用者（`impersonate_user`）を、フォームを置く共有ドライブのメンバーにする。権限は「コンテンツ管理者」以上にする（ゴミ箱への移動とフォルダ間の移動に要る）
+
+```hcl
+provider "googleforms" {
+  credentials      = "/path/to/service-account.json"
+  impersonate_user = "forms-bot@example.com"
+  scopes = [
+    "https://www.googleapis.com/auth/drive.file",
+    "https://www.googleapis.com/auth/drive",
+  ]
+}
+```
+
+フォームの持ち主は `impersonate_user` になる。鍵は `credentials` の代わりに `GOOGLEFORMS_CREDENTIALS` で渡してもよい。手元と CI では同じサービスアカウントを使う。
+
+## provider の設定
+
+| 属性 | 必須 | 説明 |
+| --- | --- | --- |
+| `credentials` | 任意 | 資格情報 JSON のパスか JSON 本文。省略すると環境変数 `GOOGLEFORMS_CREDENTIALS`、それも無ければ ADC を使う。種類（`type`）は `authorized_user`、`service_account`、`impersonated_service_account`、`external_account` のどれか |
+| `impersonate_user` | 任意 | Workspace のドメイン全体の委任でなりすます利用者のメールアドレス。資格情報がサービスアカウント鍵でないとエラーになる |
+| `scopes` | 任意 | OAuth スコープのリスト（1 つ以上）。既定は `drive.file` だけ。`drive` を足す場合は「[リソースごとに要る権限](#リソースごとに要る権限)」を見る |
+
+どの属性も空文字は書けない。使わないときは属性ごと省く。
+
 ## ビルドとインストール
 
 Go が要る（バージョンは [go.mod](go.mod) を見る）。Terraform と golangci-lint は [mise](https://mise.jdx.dev/) で入れる。版は [mise.toml](mise.toml) で固定している。
@@ -61,131 +237,11 @@ provider_installation {
 }
 ```
 
-plan の前に認証を済ませておく。個人アカウントなら ADC を作る（手順は「[認証](#認証)」を見る）。ADC が無いと plan は provider の設定の段階で失敗する。
+plan の前に資格情報を置いておく（「[はじめに](#はじめに個人の-google-アカウントで使う)」の 3 と 4）。資格情報が無いと plan は provider の設定の段階で失敗する。
 
 `dev_overrides` を使うときは `terraform init` は要らない。`terraform plan` から始める。
 
-```sh
-mise exec -- terraform -chdir=examples plan
-```
-
 詳しい手順は [examples/provider-install/README.md](examples/provider-install/README.md) を見る。
-
-## provider の設定
-
-| 属性 | 必須 | 説明 |
-| --- | --- | --- |
-| `credentials` | 任意 | 資格情報 JSON（サービスアカウント鍵など）のパスか JSON 本文。省略すると Application Default Credentials（ADC）を使う。種類（`type`）は `service_account`、`authorized_user`、`impersonated_service_account`、`external_account` のどれか |
-| `impersonate_user` | 任意 | Workspace のドメイン全体の委任でなりすます利用者のメールアドレス。資格情報（`credentials`、省略時は ADC のファイル）がサービスアカウント鍵でないとエラーになる |
-| `scopes` | 任意 | OAuth スコープのリスト（1 つ以上）。既定は `forms.body` と `drive.file`（最小権限）。後述の場合は `drive` を足す |
-
-どの属性も空文字は書けない。使わないときは属性ごと省く。
-
-## 認証
-
-用途によって 2 つに分ける。
-
-- **個人アカウント（動作確認）**: ADC で自分として動かす。フォームは My Drive に置く
-- **Workspace（実運用）**: サービスアカウントにドメイン全体の委任を与え、利用者になりすます。フォームは共有ドライブに置く
-
-個人アカウントで作ったフォームは、外部共有を禁止している共有ドライブには入れられない。動作確認は My Drive で、実運用は SA 委任で、と分けること。
-
-### スコープ: `drive.file` と `drive`
-
-既定のスコープは `forms.body` と `drive.file`。`drive.file` で触れるのは、同じ OAuth クライアント（資格情報）で作ったファイルだけになる。`drive.file` の付与は OAuth クライアント単位なので、ほかの資格情報で作ったファイルは Drive 側から 404 に見える。個人の試験は既定のままでよい。
-
-次の場合は `scopes` に `https://www.googleapis.com/auth/drive` を足す。
-
-- 共有ドライブで運用する（`folder_id` で共有ドライブや既存のフォルダへ移す）
-- 手で作ったフォームを import する
-- 作成時と別の資格情報で扱う
-
-```hcl
-provider "googleforms" {
-  scopes = [
-    "https://www.googleapis.com/auth/forms.body",
-    "https://www.googleapis.com/auth/drive",
-  ]
-}
-```
-
-`drive` は制限付き（restricted）スコープで、認証の手順が増える（個人は自前の OAuth クライアント、Workspace はドメイン全体の委任で `drive` を許可する。それぞれ下に書く）。
-
-### Drive が 403 / 404 を返したとき
-
-`drive.file` では、ほかの資格情報で作ったフォームが Drive から見えない（403 か 404 になる）。Forms API では読めても、Drive の操作だけが失敗することがある。そのとき provider は次のように振る舞う。
-
-- **読み取り（plan・refresh・import）**: フォームの有無は Forms API だけで判断する。Drive の置き場所が読めないときは、`folder_id` と `drive_id` を前回の値のまま保ち、「`drive` を足す」よう警告を出す。処理は止めない
-- **削除**: Drive がゴミ箱への移動を 404 で断ったら、Forms API でフォームの有無を確かめる。フォームがもう無ければ警告だけ出して削除済みとする。残っていれば「`drive` を足す」よう求めるエラーにする（state からは消さない）。403 のときも同じ説明付きのエラーになる
-- **移動（`folder_id`）**: 置き場所の取得や移動が 403 / 404 で失敗したら、エラーにする。`scopes` に `drive` がなければ「`drive` を足す」旨の説明を付ける
-- **改名（`document_title`）**: Drive の改名が 403 / 404 で失敗したら、エラーにする。`scopes` に `drive` がなければ「`drive` を足す」旨の説明を付ける
-
-### 個人アカウント（My Drive で動作確認）
-
-既定のスコープで ADC を作る。`cloud-platform` は gcloud が要求するので一緒に付ける。
-
-```sh
-gcloud auth application-default login \
-  --scopes=https://www.googleapis.com/auth/forms.body,https://www.googleapis.com/auth/drive.file,https://www.googleapis.com/auth/cloud-platform
-```
-
-API の呼び出しで quota project が未設定だというエラーが出たら、Forms API と Drive API を有効にしたプロジェクトを quota project に設定する。
-
-```sh
-gcloud auth application-default set-quota-project <PROJECT>
-```
-
-provider は ADC ファイル（または `credentials`）の `quota_project_id` を quota project として送る。環境変数 `GOOGLE_CLOUD_QUOTA_PROJECT` を設定すると、そちらが優先される。
-
-provider の設定は空でよい。
-
-```hcl
-provider "googleforms" {}
-```
-
-#### `drive` を足すとき
-
-この手順は `scopes` に `drive` を足すときだけ要る。既定の `drive.file` は制限なし（non-sensitive）のスコープなので、gcloud 既定の OAuth クライアントでも通りやすい。
-
-`drive` は制限付きスコープなので、gcloud 既定の OAuth クライアントでは「このアプリはブロックされています」などと拒否されることがある。自前の OAuth クライアントを作って渡す。
-
-1. Google Cloud コンソールでプロジェクトを選び、Google Forms API と Google Drive API を有効にする
-2. 「Google Auth Platform」（OAuth 同意画面）を設定する。対象は「外部」、公開ステータスは「テスト」のままにし、テストユーザーに自分のアカウントを登録する
-3. 「クライアント」で OAuth クライアント ID を作る。種類は「デスクトップ アプリ」。JSON をダウンロードする
-4. その JSON を `--client-id-file` で渡して ADC を作り直す
-
-   ```sh
-   gcloud auth application-default login \
-     --client-id-file=/path/to/client_secret.json \
-     --scopes=https://www.googleapis.com/auth/forms.body,https://www.googleapis.com/auth/drive,https://www.googleapis.com/auth/cloud-platform
-   ```
-
-5. provider の `scopes` に `drive` を足す（上の例）
-
-### Workspace（共有ドライブで実運用）
-
-共有ドライブで運用するので `drive` が要る。
-
-1. Google Cloud プロジェクトで Google Forms API と Google Drive API を有効にする
-2. サービスアカウントを作り、鍵（JSON）を発行する
-3. サービスアカウントの「クライアント ID」（数字）を控える
-4. Workspace の管理コンソールで「セキュリティ」→「API の制御」→「ドメイン全体の委任」を開き、そのクライアント ID に次のスコープを登録する
-   - `https://www.googleapis.com/auth/forms.body`
-   - `https://www.googleapis.com/auth/drive`
-5. なりすます利用者（`impersonate_user`）を、フォームを置く共有ドライブのメンバーにする。権限は「コンテンツ管理者」以上にする（ゴミ箱への移動とフォルダ間の移動に要る）
-
-```hcl
-provider "googleforms" {
-  credentials      = "/path/to/service-account.json"
-  impersonate_user = "forms-bot@example.com"
-  scopes = [
-    "https://www.googleapis.com/auth/forms.body",
-    "https://www.googleapis.com/auth/drive",
-  ]
-}
-```
-
-フォームの持ち主は `impersonate_user` になる。
 
 ## `googleforms_form`
 
@@ -230,7 +286,7 @@ provider "googleforms" {
 
 ## import
 
-既存のフォームを取り込むには、フォーム ID（編集 URL の `/forms/d/<ここ>/edit`）を渡す。
+既存のフォームを取り込むには、フォーム ID（編集 URL の `/forms/d/<ここ>/edit`）を渡す。provider が作っていないフォームを読むので、`scopes` に `drive` が要る（「[リソースごとに要る権限](#リソースごとに要る権限)」）。
 
 ```sh
 terraform import googleforms_form.survey <フォームID>
@@ -245,6 +301,7 @@ terraform state show googleforms_form.survey   # item_id を確かめて config 
 ## folder_id と共有ドライブ
 
 - `folder_id` を書くと、作ったフォームをそのフォルダへ移す。共有ドライブのフォルダ ID（共有ドライブ直下なら共有ドライブ ID）も指定できる
+- 手で作ったフォルダや共有ドライブへ置くには、`scopes` に `drive` が要る
 - `folder_id` を変えるとフォームを移動する。作り直しにはならない
 - My Drive 直下に置くなら `folder_id` を書かない。`"root"` は指定できない
 - config から `folder_id` を消しても、フォームは今の場所に残る。My Drive へは戻らない
@@ -278,4 +335,3 @@ mise run lint      # golangci-lint run
 mise run fmt       # golangci-lint fmt
 ```
 
-タスクは [mise.toml](mise.toml) の `[tasks]` に書いてある。`mise tasks` で一覧を出せる。`lint` と `fmt` は mise.toml で固定した版の `golangci-lint` を使う。
